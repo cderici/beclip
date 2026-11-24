@@ -1,4 +1,6 @@
-web/dist/
+web/dist/*
+!web/dist/.gitkeep
 /beclip
 node_modules/
 testdata/rapid/
+.webtest/

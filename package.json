@@ -1,0 +1,12 @@
+{
+  "name": "beclip-web",
+  "private": true,
+  "description": "Type checking and unit tests for the BeClip web page. The bundle itself is built with go tool esbuild.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "@types/node": "18.19.130",
+    "typescript": "7.0.2"
+  }
+}

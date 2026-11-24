@@ -1,0 +1,105 @@
+:root {
+  --bg: #fafafa;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --card: #ffffff;
+  --border: #d2d2d7;
+  --accent: #0a6cff;
+  --pin: #f5a623;
+  --warn: #c0392b;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161617;
+    --fg: #f5f5f7;
+    --muted: #a1a1a6;
+    --card: #1f1f21;
+    --border: #3a3a3c;
+    --accent: #4c9bff;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header, main { max-width: 52rem; margin: 0 auto; padding: 0 16px; }
+h1 { font-size: 1.3rem; margin: 16px 0; }
+
+button {
+  font: inherit;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+input, textarea {
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+}
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.toolbar #search { flex: 1 1 12rem; }
+
+.add { display: flex; gap: 8px; margin-bottom: 12px; }
+.add textarea { flex: 1; resize: vertical; }
+
+.panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: var(--card);
+}
+.panel code { display: block; overflow-wrap: anywhere; margin: 8px 0; }
+
+#items { list-style: none; margin: 0; padding: 0; }
+
+.item {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.item.pinned { border-left: 4px solid var(--pin); }
+.item .text {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12em;
+  overflow: auto;
+  font: 0.95rem/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.item .meta { color: var(--muted); font-size: 0.85rem; margin-bottom: 6px; }
+.item.sensitive .expiry { color: var(--warn); }
+.item .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.empty, #sentinel { color: var(--muted); text-align: center; padding: 16px; }
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  background: var(--fg);
+  color: var(--bg);
+  padding: 8px 16px;
+  border-radius: 999px;
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -61,6 +62,8 @@ type Deps struct {
 	Origin string
 	// TrustedProxies are the proxies whose X-Forwarded-* headers count.
 	TrustedProxies []netip.Prefix
+	// Assets holds the web page: index.html, style.css and dist/app.js.
+	Assets fs.FS
 	// Ready reports whether the service can serve requests.
 	Ready func(context.Context) error
 	Auth  Auth
@@ -116,6 +119,10 @@ var routes = []route{
 	{"PATCH", "/api/items/{id}", session, noLimit, (*srv).updateItem},
 	{"DELETE", "/api/items/{id}", session, noLimit, (*srv).deleteItem},
 	{"GET", "/api/events", session, noLimit, (*srv).streamEvents},
+	{"GET", "/{$}", public, noLimit, (*srv).page},
+	{"GET", "/enroll", public, noLimit, (*srv).page},
+	{"GET", "/app.js", public, noLimit, (*srv).script},
+	{"GET", "/style.css", public, noLimit, (*srv).styles},
 }
 
 type srv struct {

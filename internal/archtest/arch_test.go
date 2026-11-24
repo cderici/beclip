@@ -60,6 +60,7 @@ var known = []string{
 	"internal/seal",
 	"internal/server",
 	"internal/store",
+	"web",
 }
 
 // forbiddenInCore are import path roots the core packages must not use:
@@ -101,9 +102,9 @@ func rules(pkgs map[string]pkg) []string {
 		}
 	}
 
-	for _, leaf := range []string{"seal", "clock", "config"} {
-		if p, ok := pkgs["internal/"+leaf]; ok && len(p.deps) > 0 {
-			bad = append(bad, leaf+" depends on "+strings.Join(p.deps, ", "))
+	for _, leaf := range []string{"internal/seal", "internal/clock", "internal/config", "web"} {
+		if p, ok := pkgs[leaf]; ok && len(p.deps) > 0 {
+			bad = append(bad, strings.TrimPrefix(leaf, "internal/")+" depends on "+strings.Join(p.deps, ", "))
 		}
 	}
 

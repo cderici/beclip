@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>BeClip</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>BeClip</h1>
+  </header>
+
+  <main>
+    <section id="view-login" hidden>
+      <p>Sign in to see your clipboard.</p>
+      <button type="button" id="login-button">Sign in with passkey</button>
+    </section>
+
+    <section id="view-enroll" hidden>
+      <form id="enroll-form">
+        <p>Register a passkey on this device.</p>
+        <label for="enroll-label">Device name</label>
+        <input id="enroll-label" name="label" maxlength="64" required autocomplete="off" placeholder="e.g. phone">
+        <button type="submit">Register</button>
+      </form>
+    </section>
+
+    <section id="view-main" hidden>
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Search" autocomplete="off" aria-label="Search">
+        <button type="button" id="add-device">Add device</button>
+        <button type="button" id="clear">Clear</button>
+        <button type="button" id="logout">Log out</button>
+      </div>
+
+      <div id="device-panel" class="panel" hidden>
+        <p>Open this link on the new device before <span id="device-expiry"></span>. It works once.</p>
+        <code id="device-link"></code>
+        <button type="button" id="device-close">Close</button>
+      </div>
+
+      <form id="add-form" class="add">
+        <textarea id="add-text" rows="2" placeholder="Paste anywhere on the page, or type here" aria-label="New item"></textarea>
+        <button type="submit">Add</button>
+      </form>
+
+      <p id="empty" class="empty" hidden>Nothing here yet. Paste something.</p>
+      <ul id="items"></ul>
+      <div id="sentinel" hidden>Loading…</div>
+    </section>
+  </main>
+
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

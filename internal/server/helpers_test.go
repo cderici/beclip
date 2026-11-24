@@ -130,6 +130,7 @@ func newAppWith(t *testing.T, o appOptions) *app {
 		Items:          it,
 		Hub:            hub,
 		Clock:          clk,
+		Assets:         testAssets,
 		Log:            slog.New(slog.NewJSONHandler(logs, nil)),
 	}
 	if o.deps != nil {

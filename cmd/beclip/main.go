@@ -25,6 +25,7 @@ import (
 	"github.com/cderici/beclip/internal/seal"
 	"github.com/cderici/beclip/internal/server"
 	"github.com/cderici/beclip/internal/store"
+	"github.com/cderici/beclip/web"
 )
 
 const usage = `usage: beclip <command>
@@ -127,6 +128,7 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 		Items:          itemSvc,
 		Hub:            hub,
 		Clock:          clk,
+		Assets:         web.Files,
 		Log:            log,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)

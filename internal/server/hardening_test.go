@@ -25,7 +25,7 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 	c := a.loggedIn()
 	anon := a.client()
 	for _, rt := range routes {
-		path := strings.ReplaceAll(rt.pattern, "{id}", "01J00000000000000000000000")
+		path := strings.ReplaceAll(strings.ReplaceAll(rt.pattern, "{id}", "01J00000000000000000000000"), "{$}", "")
 		for _, cl := range []*client{c, anon} {
 			res := cl.do(rt.method, path, "", "")
 			for k, v := range securityHeaders {

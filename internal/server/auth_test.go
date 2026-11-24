@@ -137,7 +137,7 @@ func TestRouteAccessRules(t *testing.T) {
 	a := newApp(t)
 	logged := a.loggedIn()
 	for _, rt := range routes {
-		path := strings.ReplaceAll(rt.pattern, "{id}", "01J00000000000000000000000")
+		path := strings.ReplaceAll(strings.ReplaceAll(rt.pattern, "{id}", "01J00000000000000000000000"), "{$}", "")
 		if rt.access == session {
 			anon := a.client()
 			if res := anon.do(rt.method, path, "", ""); res.code != 401 {
