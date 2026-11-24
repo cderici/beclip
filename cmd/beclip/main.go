@@ -120,9 +120,13 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	defer func() { stopSweeper(); <-sweeperDone }()
 
 	handler := server.New(server.Deps{
-		Origin: cfg.Origin,
-		Ready:  db.Ping,
-		Auth:   authSvc,
+		Origin:         cfg.Origin,
+		TrustedProxies: cfg.TrustedProxies,
+		Ready:          db.Ping,
+		Auth:           authSvc,
+		Items:          itemSvc,
+		Clock:          clk,
+		Log:            log,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

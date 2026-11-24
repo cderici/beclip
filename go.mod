@@ -6,6 +6,7 @@ require (
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/oklog/ulid/v2 v2.1.2
+	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.63.0
 	pgregory.net/rapid v1.3.0
 )

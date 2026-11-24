@@ -181,7 +181,7 @@ func TestConflictsOverHTTP(t *testing.T) {
 }
 
 func TestCeremonyCapOverHTTP(t *testing.T) {
-	a := newApp(t, func(c *auth.Config) { c.MaxCeremonies = 2 })
+	a := newAppWith(t, appOptions{auth: func(c *auth.Config) { c.MaxCeremonies = 2 }})
 	c := a.loggedIn()
 	first := a.client()
 	first.authr, first.cred = c.authr, c.cred
@@ -234,11 +234,20 @@ func TestInternalErrorsDontLeak(t *testing.T) {
 
 func TestEmptyOriginIsAlwaysRefused(t *testing.T) {
 	a := newApp(t)
-	h := New(Deps{Origin: "", Ready: a.db.Ping, Auth: a.auth})
+	h := New(Deps{Origin: "", Ready: a.db.Ping, Auth: a.auth, Clock: a.clock})
 	req := httptest.NewRequest("POST", "/auth/webauthn/login/begin", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != 403 {
+	// With no configured origin there is no scheme to match either, so the
+	// scheme check refuses the request first.
+	if rec.Code != 421 {
 		t.Fatalf("header-less request with an empty configured origin: %d", rec.Code)
+	}
+	// The Origin check alone also refuses it.
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	rec = httptest.NewRecorder()
+	(&srv{Deps: Deps{Origin: ""}}).requireOrigin(ok).ServeHTTP(rec, httptest.NewRequest("POST", "/x", nil))
+	if rec.Code != 403 {
+		t.Fatalf("requireOrigin with an empty configured origin: %d", rec.Code)
 	}
 }

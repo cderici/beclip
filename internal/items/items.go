@@ -194,6 +194,9 @@ func (s *Service) mac(kind string, content []byte) []byte {
 	return s.seal.MAC(msg)
 }
 
+// MaxTextBytes is the largest text item Create accepts.
+func (s *Service) MaxTextBytes() int64 { return s.cfg.MaxTextBytes }
+
 // Create adds a text item. If the same content exists for the user, that
 // item moves to the top with a new ID instead, and bumped is true.
 func (s *Service) Create(ctx context.Context, userID int64, source string, content []byte) (v View, bumped bool, err error) {

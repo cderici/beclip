@@ -132,6 +132,19 @@ func TestServeLifecycle(t *testing.T) {
 		}
 	}
 
+	// The whole stack is wired: the API refuses a request without a
+	// session and sets the security headers. The peer is not a trusted
+	// proxy, so the scheme comes from the connection (http), which matches
+	// the public URL http://localhost:8080.
+	resp, err := http.Get("http://" + addr + "/api/items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 || !strings.HasPrefix(resp.Header.Get("Content-Security-Policy"), "default-src 'self'; script-src 'self';") {
+		t.Errorf("/api/items without session = %d, CSP %q", resp.StatusCode, resp.Header.Get("Content-Security-Policy"))
+	}
+
 	if fi, err := os.Stat(filepath.Join(env["BECLIP_DATA_DIR"], "beclip.db")); err != nil || fi.Size() == 0 {
 		t.Errorf("database file: %v", err)
 	}

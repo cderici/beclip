@@ -3,34 +3,27 @@ package server
 import (
 	"context"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
-func get(t *testing.T, h http.Handler, path string) (int, string) {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-	b, _ := io.ReadAll(rec.Result().Body)
-	return rec.Code, string(b)
-}
-
-func TestHealthz(t *testing.T) {
-	h := New(Deps{Ready: func(context.Context) error { return errors.New("down") }})
-	if code, body := get(t, h, "/healthz"); code != 200 || body != "ok" {
-		t.Fatalf("healthz = %d %q, want 200 \"ok\" even when not ready", code, body)
+func TestHealthzAnswersEvenWhenNotReady(t *testing.T) {
+	a := newApp(t, func(d *Deps) { d.Ready = func(context.Context) error { return errors.New("down") } })
+	c := a.client()
+	if res := c.do("GET", "/healthz", "", ""); res.code != 200 || res.body != "ok" {
+		t.Fatalf("healthz = %d %q", res.code, res.body)
+	}
+	if res := c.do("GET", "/readyz", "", ""); res.code != 503 || res.body != "not ready" {
+		t.Fatalf("readyz (not ready) = %d %q", res.code, res.body)
 	}
 }
 
 func TestReadyz(t *testing.T) {
-	ready := New(Deps{Ready: func(context.Context) error { return nil }})
-	if code, body := get(t, ready, "/readyz"); code != 200 || body != "ready" {
-		t.Fatalf("readyz (ready) = %d %q", code, body)
+	a := newApp(t)
+	if res := a.client().do("GET", "/readyz", "", ""); res.code != 200 || res.body != "ready" {
+		t.Fatalf("readyz = %d %q", res.code, res.body)
 	}
-	notReady := New(Deps{Ready: func(context.Context) error { return errors.New("db closed") }})
-	if code, body := get(t, notReady, "/readyz"); code != 503 || body != "not ready" {
-		t.Fatalf("readyz (not ready) = %d %q", code, body)
+	a.db.Close()
+	if res := a.client().do("GET", "/readyz", "", ""); res.code != 503 {
+		t.Fatalf("readyz with closed database = %d", res.code)
 	}
 }

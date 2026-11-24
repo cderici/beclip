@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +19,9 @@ import (
 
 	"github.com/cderici/beclip/internal/auth"
 	"github.com/cderici/beclip/internal/clock"
+	"github.com/cderici/beclip/internal/events"
+	"github.com/cderici/beclip/internal/items"
+	"github.com/cderici/beclip/internal/seal"
 	"github.com/cderici/beclip/internal/store"
 )
 
@@ -31,10 +38,55 @@ type app struct {
 	raw     *sql.DB
 	clock   *clock.Fake
 	auth    *auth.Service
+	items   *items.Service
+	hub     *events.Hub
+	logs    *syncBuffer
 	handler http.Handler
 }
 
-func newApp(t *testing.T, authMods ...func(*auth.Config)) *app {
+// testProxy is the trusted proxy every test request passes through.
+const testProxy = "10.0.0.1"
+
+type hubPublisher struct{ hub *events.Hub }
+
+func (p hubPublisher) Publish(userID int64, ev items.Event) {
+	p.hub.Publish(userID, events.Event{Type: ev.Type, Data: ev})
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// appOptions change the settings of a test app; nil fields change nothing.
+type appOptions struct {
+	auth  func(*auth.Config)
+	items func(*items.Config)
+	deps  func(*Deps)
+}
+
+func newApp(t *testing.T, mod ...func(*Deps)) *app {
+	t.Helper()
+	return newAppWith(t, appOptions{deps: func(d *Deps) {
+		for _, m := range mod {
+			m(d)
+		}
+	}})
+}
+
+func newAppWith(t *testing.T, o appOptions) *app {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "beclip.db")
 	db, err := store.Open(context.Background(), path)
@@ -49,15 +101,40 @@ func newApp(t *testing.T, authMods ...func(*auth.Config)) *app {
 	t.Cleanup(func() { raw.Close() })
 	clk := clock.NewFake(t0)
 	cfg := auth.DefaultConfig("clip.example.com", testOrigin)
-	for _, m := range authMods {
-		m(&cfg)
+	if o.auth != nil {
+		o.auth(&cfg)
 	}
 	a, err := auth.New(db.Auth(), clk, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(Deps{Origin: testOrigin, Ready: db.Ping, Auth: a})
-	return &app{t: t, db: db, raw: raw, clock: clk, auth: a, handler: h}
+	s, err := seal.New(bytes.Repeat([]byte{5}, seal.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := events.New()
+	icfg := items.Config{RetentionItems: 500, RetentionDays: 30, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20}
+	if o.items != nil {
+		o.items(&icfg)
+	}
+	it, err := items.New(context.Background(), db.Items(), s, hubPublisher{hub}, clk, icfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &syncBuffer{}
+	d := Deps{
+		Origin:         testOrigin,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		Ready:          db.Ping,
+		Auth:           a,
+		Items:          it,
+		Clock:          clk,
+		Log:            slog.New(slog.NewJSONHandler(logs, nil)),
+	}
+	if o.deps != nil {
+		o.deps(&d)
+	}
+	return &app{t: t, db: db, raw: raw, clock: clk, auth: a, items: it, hub: hub, logs: logs, handler: New(d)}
 }
 
 // client is a browser: it keeps cookies and sends the Origin header.
@@ -65,13 +142,14 @@ type client struct {
 	app     *app
 	cookies map[string]*http.Cookie
 	origin  string
+	ip      string // the client address the proxy reports
 	authr   virtualwebauthn.Authenticator
 	cred    virtualwebauthn.Credential
 }
 
 func (a *app) client() *client {
 	return &client{
-		app: a, cookies: map[string]*http.Cookie{}, origin: testOrigin,
+		app: a, cookies: map[string]*http.Cookie{}, origin: testOrigin, ip: "203.0.113.7",
 		authr: virtualwebauthn.NewAuthenticator(),
 		cred:  virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2),
 	}
@@ -87,7 +165,9 @@ type response struct {
 func (c *client) do(method, path, contentType, body string) response {
 	c.app.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.RemoteAddr = "203.0.113.7:4242"
+	req.RemoteAddr = testProxy + ":4242"
+	req.Header.Set("X-Forwarded-For", c.ip)
+	req.Header.Set("X-Forwarded-Proto", "https")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

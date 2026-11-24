@@ -6,11 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
+	"log/slog"
 	"net/http"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/cderici/beclip/internal/auth"
+	"github.com/cderici/beclip/internal/items"
 )
 
 // Auth is what the HTTP layer needs from the auth service.
@@ -24,13 +27,35 @@ type Auth interface {
 	CreateEnrollmentFor(ctx context.Context, userID int64, ip string) (string, time.Time, error)
 }
 
-// Deps are the parts the HTTP layer calls.
+// Items is what the HTTP layer needs from the item service.
+type Items interface {
+	List(ctx context.Context, userID int64, before string, limit int) ([]items.View, string, error)
+	Search(ctx context.Context, userID int64, q, before string, limit int) ([]items.View, string, error)
+	Create(ctx context.Context, userID int64, source string, content []byte) (items.View, bool, error)
+	Raw(ctx context.Context, userID int64, id string) (items.View, []byte, error)
+	Update(ctx context.Context, userID int64, id string, p items.Patch) (items.View, error)
+	Delete(ctx context.Context, userID int64, id string) error
+	Clear(ctx context.Context, userID int64) (int, error)
+	MaxTextBytes() int64
+}
+
+// Clock tells the time.
+type Clock interface {
+	Now() time.Time
+}
+
+// Deps are the parts and settings the HTTP layer uses.
 type Deps struct {
 	// Origin is the public origin, e.g. "https://clip.example.com".
 	Origin string
+	// TrustedProxies are the proxies whose X-Forwarded-* headers count.
+	TrustedProxies []netip.Prefix
 	// Ready reports whether the service can serve requests.
 	Ready func(context.Context) error
 	Auth  Auth
+	Items Items
+	Clock Clock
+	Log   *slog.Logger
 }
 
 type access int
@@ -40,12 +65,21 @@ const (
 	session               // a valid session cookie is needed
 )
 
+type limit int
+
+const (
+	noLimit    limit = iota
+	authLimit        // per client IP: login and registration attempts
+	createItem       // per user: adding items
+)
+
 // route is one entry of the routing table. Changing routes (POST, PATCH,
 // DELETE) also need a matching Origin header.
 type route struct {
 	method  string
 	pattern string
 	access  access
+	limit   limit
 	handle  func(s *srv, w http.ResponseWriter, r *http.Request)
 }
 
@@ -55,36 +89,66 @@ func (rt route) changing() bool {
 
 // routes is the whole API. Tests walk it to check access rules.
 var routes = []route{
-	{"GET", "/healthz", public, (*srv).healthz},
-	{"GET", "/readyz", public, (*srv).readyz},
-	{"POST", "/auth/webauthn/register/begin", public, (*srv).registerBegin},
-	{"POST", "/auth/webauthn/register/finish", public, (*srv).registerFinish},
-	{"POST", "/auth/webauthn/login/begin", public, (*srv).loginBegin},
-	{"POST", "/auth/webauthn/login/finish", public, (*srv).loginFinish},
-	{"POST", "/auth/logout", session, (*srv).logout},
-	{"POST", "/api/enrollments", session, (*srv).createEnrollment},
+	{"GET", "/healthz", public, noLimit, (*srv).healthz},
+	{"GET", "/readyz", public, noLimit, (*srv).readyz},
+	{"POST", "/auth/webauthn/register/begin", public, authLimit, (*srv).registerBegin},
+	{"POST", "/auth/webauthn/register/finish", public, authLimit, (*srv).registerFinish},
+	{"POST", "/auth/webauthn/login/begin", public, authLimit, (*srv).loginBegin},
+	{"POST", "/auth/webauthn/login/finish", public, authLimit, (*srv).loginFinish},
+	{"POST", "/auth/logout", session, noLimit, (*srv).logout},
+	{"POST", "/api/enrollments", session, noLimit, (*srv).createEnrollment},
+	{"GET", "/api/items", session, noLimit, (*srv).listItems},
+	{"POST", "/api/items", session, createItem, (*srv).createItem},
+	{"DELETE", "/api/items", session, noLimit, (*srv).clearItems},
+	{"GET", "/api/items/{id}/raw", session, noLimit, (*srv).rawItem},
+	{"PATCH", "/api/items/{id}", session, noLimit, (*srv).updateItem},
+	{"DELETE", "/api/items/{id}", session, noLimit, (*srv).deleteItem},
 }
 
 type srv struct {
 	Deps
+	scheme   string // scheme of Origin
+	limiters map[limit]*limiter
 }
 
 // New returns the HTTP handler for the whole service.
 func New(d Deps) http.Handler {
-	s := &srv{Deps: d}
+	if d.Log == nil {
+		d.Log = discardLogger
+	}
+	s := &srv{
+		Deps:   d,
+		scheme: strings.SplitN(d.Origin, "://", 2)[0],
+		limiters: map[limit]*limiter{
+			authLimit:  newLimiter(10, 10),
+			createItem: newLimiter(120, 30),
+		},
+	}
 	mux := http.NewServeMux()
 	for _, rt := range routes {
-		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.handle(s, w, r) })
-		var handler http.Handler = h
+		name := rt.method + " " + rt.pattern
+		var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.handle(s, w, r) })
+		switch rt.limit {
+		case authLimit:
+			h = s.rateLimited(s.limiters[authLimit], func(r *http.Request) string { return ipKey(info(r).ip) }, h)
+		case createItem:
+			h = s.rateLimited(s.limiters[createItem], func(r *http.Request) string {
+				return "user:" + itoa(sessionFrom(r.Context()).UserID)
+			}, h)
+		}
 		if rt.access == session {
-			handler = s.requireSession(handler)
+			h = s.requireSession(h)
 		}
 		if rt.changing() {
-			handler = s.requireOrigin(handler)
+			h = s.requireOrigin(h)
 		}
-		mux.Handle(rt.method+" "+rt.pattern, handler)
+		inner := h
+		mux.Handle(name, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			info(r).route = name
+			inner.ServeHTTP(w, r)
+		}))
 	}
-	return mux
+	return s.outer(mux)
 }
 
 func (s *srv) healthz(w http.ResponseWriter, r *http.Request) {
@@ -122,13 +186,4 @@ func writeRawJSON(w http.ResponseWriter, status int, b []byte) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
-}
-
-// clientIP returns the address of the peer.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

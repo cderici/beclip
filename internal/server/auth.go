@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -76,7 +75,7 @@ func (s *srv) requireOrigin(next http.Handler) http.Handler {
 }
 
 // authError maps auth errors to HTTP statuses and client messages.
-func authError(w http.ResponseWriter, err error) {
+func (s *srv) authError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, auth.ErrInvalidToken):
 		writeError(w, http.StatusBadRequest, "this enrollment link is invalid, used or expired")
@@ -95,7 +94,7 @@ func authError(w http.ResponseWriter, err error) {
 	case errors.Is(err, auth.ErrInvalidSession):
 		writeError(w, http.StatusUnauthorized, "not logged in")
 	default:
-		slog.Error("auth failure", "err", err)
+		s.Log.Error("auth request failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 	}
 }
@@ -127,7 +126,7 @@ func (s *srv) registerBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := s.Auth.BeginRegistration(r.Context(), req.Token, req.Label)
 	if err != nil {
-		authError(w, err)
+		s.authError(w, err)
 		return
 	}
 	writeCeremony(w, c)
@@ -149,7 +148,7 @@ func (s *srv) registerFinish(w http.ResponseWriter, r *http.Request) {
 func (s *srv) loginBegin(w http.ResponseWriter, r *http.Request) {
 	c, err := s.Auth.BeginLogin(r.Context())
 	if err != nil {
-		authError(w, err)
+		s.authError(w, err)
 		return
 	}
 	writeCeremony(w, c)
@@ -166,14 +165,14 @@ type finishFunc func(ctx context.Context, ceremonyID string, body io.Reader, use
 func (s *srv) finish(w http.ResponseWriter, r *http.Request, f finishFunc) {
 	c, err := r.Cookie(ceremonyCookie)
 	if err != nil {
-		authError(w, auth.ErrNoCeremony)
+		s.authError(w, auth.ErrNoCeremony)
 		return
 	}
 	clearCookie(w, ceremonyCookie)
 	body := http.MaxBytesReader(w, r.Body, maxJSONBody)
 	sess, err := f(r.Context(), c.Value, body, r.UserAgent(), clientIP(r))
 	if err != nil {
-		authError(w, err)
+		s.authError(w, err)
 		return
 	}
 	sc := cookie(sessionCookie, sess.Token)
@@ -186,7 +185,7 @@ func (s *srv) finish(w http.ResponseWriter, r *http.Request, f finishFunc) {
 func (s *srv) logout(w http.ResponseWriter, r *http.Request) {
 	c, _ := r.Cookie(sessionCookie) // present: requireSession checked it
 	if err := s.Auth.Logout(r.Context(), c.Value, clientIP(r)); err != nil {
-		authError(w, err)
+		s.authError(w, err)
 		return
 	}
 	clearCookie(w, sessionCookie)
@@ -197,7 +196,7 @@ func (s *srv) createEnrollment(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r.Context())
 	token, expires, err := s.Auth.CreateEnrollmentFor(r.Context(), sess.UserID, clientIP(r))
 	if err != nil {
-		authError(w, err)
+		s.authError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{

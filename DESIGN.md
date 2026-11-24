@@ -65,7 +65,7 @@ beclip admin backup <file>            # consistent encrypted snapshot (VACUUM IN
 ## HTTP API
 
 ```
-GET    /api/items?before=<id>&limit=50   newest first, cursor pagination
+GET    /api/items?before=<id>&limit=50&q=<text>   newest first, cursor pagination, optional search
 POST   /api/items                        text/plain body, or multipart (image/file)
 GET    /api/items/{id}/raw
 PATCH  /api/items/{id}                   {pinned, sensitive}
