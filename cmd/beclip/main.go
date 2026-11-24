@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cderici/beclip/internal/admin"
+	"github.com/cderici/beclip/internal/auth"
 	"github.com/cderici/beclip/internal/clock"
 	"github.com/cderici/beclip/internal/config"
 	"github.com/cderici/beclip/internal/events"
@@ -27,7 +30,8 @@ import (
 const usage = `usage: beclip <command>
 
 commands:
-  serve    run the HTTP server
+  serve                       run the HTTP server
+  admin enroll [--name NAME]  print a one-time link that registers a passkey
 `
 
 func main() {
@@ -48,6 +52,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	switch args[0] {
 	case "serve":
 		err = serve(ctx, getenv, stdout)
+	case "admin":
+		var usageErr bool
+		usageErr, err = adminCmd(ctx, args[1:], getenv, stdout, stderr)
+		if usageErr {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
 	default:
 		fmt.Fprintf(stderr, "beclip: unknown command %q\n%s", args[0], usage)
 		return 2
@@ -77,10 +88,7 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	}
 	log := slog.New(slog.NewJSONHandler(logOut, nil))
 
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return fmt.Errorf("BECLIP_DATA_DIR: %w", err)
-	}
-	db, err := store.Open(ctx, filepath.Join(cfg.DataDir, "beclip.db"))
+	db, err := openDB(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -97,10 +105,14 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	if err != nil {
 		return err
 	}
+	authSvc, err := auth.New(db.Auth(), clk, auth.DefaultConfig(cfg.RPID, cfg.Origin))
+	if err != nil {
+		return err
+	}
 	sweepCtx, stopSweeper := context.WithCancel(ctx)
 	sweeperDone := make(chan struct{})
 	go func() {
-		runSweeper(sweepCtx, clk, sweepInterval, log, itemSvc.Sweep)
+		runSweeper(sweepCtx, clk, sweepInterval, log, itemSvc.Sweep, authSvc.Prune)
 		close(sweeperDone)
 	}()
 	// Runs before db.Close (defers run last-in first-out), so no sweep
@@ -108,7 +120,9 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	defer func() { stopSweeper(); <-sweeperDone }()
 
 	handler := server.New(server.Deps{
-		Ready: db.Ping,
+		Origin: cfg.Origin,
+		Ready:  db.Ping,
+		Auth:   authSvc,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -141,6 +155,42 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// openDB creates the data directory if needed and opens the database.
+func openDB(ctx context.Context, cfg config.Config) (*store.DB, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("BECLIP_DATA_DIR: %w", err)
+	}
+	return store.Open(ctx, filepath.Join(cfg.DataDir, "beclip.db"))
+}
+
+// adminCmd runs "beclip admin ...". usageErr reports a malformed command line.
+func adminCmd(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) (usageErr bool, err error) {
+	if len(args) == 0 || args[0] != "enroll" {
+		return true, nil
+	}
+	fs := flag.NewFlagSet("admin enroll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	name := fs.String("name", "owner", "name of the first user")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+		return true, nil
+	}
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return false, err
+	}
+	db, err := openDB(ctx, cfg)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	authSvc, err := auth.New(db.Auth(), clock.Real{}, auth.DefaultConfig(cfg.RPID, cfg.Origin))
+	if err != nil {
+		return false, err
+	}
+	link := func(token string) string { return server.EnrollLink(cfg.Origin, token) }
+	return false, admin.Enroll(ctx, authSvc, link, *name, stdout)
 }
 
 // sweepInterval is how often expiry and retention run.

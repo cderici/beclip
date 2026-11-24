@@ -34,7 +34,7 @@ A single Go binary, `beclip`:
 beclip serve                          # HTTP server + embedded web UI
 beclip push [text] | < stdin          # add an item (CLI client)
 beclip pull                           # print the newest item
-beclip admin enroll                   # one-time link to register a passkey (bootstrap / recovery)
+beclip admin enroll [--name NAME]     # one-time link to register a passkey (bootstrap / recovery)
 beclip admin token create --scope push|read|full [--name phone]
 beclip admin backup <file>            # consistent encrypted snapshot (VACUUM INTO)
 ```
@@ -73,6 +73,7 @@ DELETE /api/items/{id}
 DELETE /api/items                        clear all unpinned
 GET    /api/events                       SSE: item.created / item.deleted
 POST   /share                            Web Share Target (PWA, Android)
+POST   /api/enrollments                  one-time link for a new device
 POST   /auth/webauthn/{register,login}/{begin,finish}
 POST   /auth/logout
 GET    /healthz   /readyz

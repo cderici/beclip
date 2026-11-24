@@ -215,3 +215,41 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+func TestAdminEnroll(t *testing.T) {
+	env := testEnv(t)
+	var out, errOut bytes.Buffer
+	code := run(context.Background(), []string{"admin", "enroll", "--name", "caner"}, getenv(env), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errOut.String())
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "Open this link on the device to register (one use, valid until ") ||
+		!strings.HasPrefix(lines[1], "http://localhost:8080/enroll#t=") || len(lines[1]) != len("http://localhost:8080/enroll#t=")+43 {
+		t.Fatalf("output %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(env["BECLIP_DATA_DIR"], "beclip.db")); err != nil {
+		t.Fatalf("admin enroll on a fresh data dir did not create the database: %v", err)
+	}
+
+	for _, args := range [][]string{{"admin"}, {"admin", "bogus"}, {"admin", "enroll", "extra"}, {"admin", "enroll", "--bogus"}} {
+		errOut.Reset()
+		if code := run(context.Background(), args, getenv(env), io.Discard, &errOut); code != 2 ||
+			!strings.Contains(errOut.String(), "usage: beclip <command>") {
+			t.Errorf("args %q: code %d, stderr %q", args, code, errOut.String())
+		}
+	}
+
+	errOut.Reset()
+	if code := run(context.Background(), []string{"admin", "enroll", "--name", " "}, getenv(env), io.Discard, &errOut); code != 1 ||
+		errOut.String() != "beclip: auth: user name must be 1 to 64 characters\n" {
+		t.Fatalf("blank name: code %d, stderr %q", code, errOut.String())
+	}
+
+	env["BECLIP_PUBLIC_URL"] = ""
+	errOut.Reset()
+	if code := run(context.Background(), []string{"admin", "enroll"}, getenv(env), io.Discard, &errOut); code != 1 ||
+		errOut.String() != "beclip: BECLIP_PUBLIC_URL: required\n" {
+		t.Fatalf("missing config: code %d, stderr %q", code, errOut.String())
+	}
+}
