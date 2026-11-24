@@ -49,16 +49,17 @@ beclip admin backup <file>            # consistent encrypted snapshot (VACUUM IN
 
 | table       | key fields |
 |-------------|-----------|
-| `users`     | id, name, created_at |
+| `users`     | id, name, created_at, webauthn_handle |
 | `passkeys`  | id, user_id, credential (webauthn), label, created_at, last_used_at |
-| `sessions`  | id (hashed), user_id, created_at, expires_at, user_agent |
-| `api_tokens`| id, user_id, name, scope, hash, created_at, last_used_at |
-| `items`     | id (ULID), user_id, kind (text/image/file), mime, size, sha256, content (encrypted), source, created_at, pinned, sensitive, expires_at |
+| `sessions`  | id (hashed), user_id, passkey_id, created_at, expires_at, user_agent |
+| `enrollments` | id (hashed), user_id (or user_name and webauthn_handle for the first user), created_at, expires_at, used_at |
+| `api_tokens`| id, user_id, name, scope, hash, created_at, last_used_at (M2) |
+| `items`     | id (ULID), user_id, kind (text/image/file), mime, size, content_mac, content (encrypted), source, created_at, pinned, sensitive, expires_at |
 | `audit_log` | ts, user_id, event, ip |
 
 - **Encryption at rest:** each item is encrypted with AES-256-GCM using a key read from `BECLIP_KEY_FILE`, which lives outside the data directory. This protects against a leaked disk or backup. It does not protect against root on the host.
-- **Dedup:** re-adding content whose sha256 already exists bumps the existing item to the top.
-- **Retention:** keep the last N items (default 500) or 30 days, whichever comes first. Pinned items are exempt. Sensitive items expire after 15 minutes by default.
+- **Dedup:** re-adding content whose `content_mac` (an HMAC-SHA256 with a key derived from the key file, so a leaked database can't be checked against guesses of the content) already exists bumps the existing item to the top.
+- **Retention:** keep the last N items (default 500) or 30 days, whichever comes first. Pinned items are exempt. Sensitive items expire after 15 minutes by default, even when pinned.
 - **Limits:** 1 MB per text item, 20 MB per image or file. Both are configurable.
 
 ## HTTP API

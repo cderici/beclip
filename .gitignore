@@ -1,3 +1,4 @@
 web/dist/
 /beclip
 node_modules/
+testdata/rapid/

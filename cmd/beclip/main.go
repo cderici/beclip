@@ -11,12 +11,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/cderici/beclip/internal/clock"
 	"github.com/cderici/beclip/internal/config"
+	"github.com/cderici/beclip/internal/events"
+	"github.com/cderici/beclip/internal/items"
 	"github.com/cderici/beclip/internal/seal"
 	"github.com/cderici/beclip/internal/server"
+	"github.com/cderici/beclip/internal/store"
 )
 
 const usage = `usage: beclip <command>
@@ -66,13 +71,44 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	if err != nil {
 		return err
 	}
-	if _, err := seal.New(master); err != nil {
+	sealer, err := seal.New(master)
+	if err != nil {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(logOut, nil))
 
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return fmt.Errorf("BECLIP_DATA_DIR: %w", err)
+	}
+	db, err := store.Open(ctx, filepath.Join(cfg.DataDir, "beclip.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	clk := clock.Real{}
+	hub := events.New()
+	itemSvc, err := items.New(ctx, db.Items(), sealer, hubPublisher{hub}, clk, items.Config{
+		RetentionItems: cfg.RetentionItems,
+		RetentionDays:  cfg.RetentionDays,
+		SensitiveTTL:   cfg.SensitiveTTL,
+		MaxTextBytes:   cfg.MaxTextBytes,
+	})
+	if err != nil {
+		return err
+	}
+	sweepCtx, stopSweeper := context.WithCancel(ctx)
+	sweeperDone := make(chan struct{})
+	go func() {
+		runSweeper(sweepCtx, clk, sweepInterval, log, itemSvc.Sweep)
+		close(sweeperDone)
+	}()
+	// Runs before db.Close (defers run last-in first-out), so no sweep
+	// touches a closed database.
+	defer func() { stopSweeper(); <-sweeperDone }()
+
 	handler := server.New(server.Deps{
-		Ready: func(context.Context) error { return nil },
+		Ready: db.Ping,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -105,4 +141,33 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// sweepInterval is how often expiry and retention run.
+const sweepInterval = 30 * time.Second
+
+// runSweeper calls each sweep function on every tick until ctx ends.
+// A failing sweep is logged and retried on the next tick.
+func runSweeper(ctx context.Context, clk clock.Clock, interval time.Duration, log *slog.Logger, sweeps ...func(context.Context) error) {
+	t := clk.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C():
+			for _, sweep := range sweeps {
+				if err := sweep(ctx); err != nil && ctx.Err() == nil {
+					log.Error("sweep failed", "err", err)
+				}
+			}
+		}
+	}
+}
+
+// hubPublisher lets the item service announce changes through the hub.
+type hubPublisher struct{ hub *events.Hub }
+
+func (p hubPublisher) Publish(userID int64, ev items.Event) {
+	p.hub.Publish(userID, events.Event{Type: ev.Type, Data: ev})
 }

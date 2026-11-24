@@ -1,0 +1,230 @@
+package items_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cderici/beclip/internal/items"
+	"pgregory.net/rapid"
+)
+
+// model is the simplest statement of the item rules: a slice, newest
+// first, keyed by content (dedup makes content unique per user).
+type model struct {
+	cfg         items.Config
+	list        []mItem
+	lastCreated time.Time
+}
+
+type mItem struct {
+	text      string
+	created   time.Time
+	pinned    bool
+	sensitive bool
+	expires   time.Time
+}
+
+func (m *model) live(now time.Time) []mItem {
+	var out []mItem
+	for _, it := range m.list {
+		if it.expires.IsZero() || it.expires.After(now) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (m *model) index(text string) int {
+	return slices.IndexFunc(m.list, func(it mItem) bool { return it.text == text })
+}
+
+func (m *model) create(text string, now time.Time) {
+	created := now
+	if created.Before(m.lastCreated) {
+		created = m.lastCreated
+	}
+	m.lastCreated = created
+	it := mItem{text: text, created: created}
+	if i := m.index(text); i >= 0 {
+		it = m.list[i]
+		it.created = created
+		if it.sensitive {
+			it.expires = now.Add(m.cfg.SensitiveTTL)
+		}
+		m.list = slices.Delete(m.list, i, i+1)
+	}
+	m.list = append([]mItem{it}, m.list...)
+	m.sweep(now)
+}
+
+func (m *model) sweep(now time.Time) {
+	cutoff := now.AddDate(0, 0, -m.cfg.RetentionDays)
+	var kept []mItem
+	unpinned := 0
+	for _, it := range m.list {
+		switch {
+		case !it.expires.IsZero() && !it.expires.After(now):
+		case !it.pinned && it.created.Before(cutoff):
+		case !it.pinned && unpinned >= m.cfg.RetentionItems:
+		default:
+			if !it.pinned {
+				unpinned++
+			}
+			kept = append(kept, it)
+		}
+	}
+	m.list = kept
+}
+
+func describe(text string, pinned, sensitive bool, expires time.Time) string {
+	return fmt.Sprintf("%s/p=%v/s=%v/e=%d", text, pinned, sensitive, expires.UnixMilli())
+}
+
+func (m *model) visible(now time.Time) []string {
+	var out []string
+	for _, it := range m.live(now) {
+		out = append(out, describe(it.text, it.pinned, it.sensitive, it.expires))
+	}
+	return out
+}
+
+func viewsDesc(vs []items.View) []string {
+	var out []string
+	for _, v := range vs {
+		out = append(out, describe(v.Text, v.Pinned, v.Sensitive, v.ExpiresAt))
+	}
+	return out
+}
+
+// TestServiceMatchesModel runs random operation sequences against the
+// real service (real SQLite, sealing and hub, fake clock) and the model,
+// and compares the full ordered list after every step. Listing walks the
+// pages with a random page size, so it also checks cursor pagination; a
+// random search checks Search against a plain filter.
+func TestServiceMatchesModel(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		cfg := items.Config{RetentionItems: 2, RetentionDays: 1, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20}
+		dir, err := os.MkdirTemp("", "beclip-model-")
+		if err != nil {
+			rt.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		e := newEnvAt(rt, filepath.Join(dir, "beclip.db"), cfg)
+		m := &model{cfg: cfg}
+		ctx := context.Background()
+		texts := []string{"a", "b", "c", "Ab", "d", "e"}
+
+		idOf := func(text string) string {
+			for _, v := range e.all(rt, e.user, 1000) {
+				if v.Text == text {
+					return v.ID
+				}
+			}
+			return ""
+		}
+		pickLive := func(rt *rapid.T) (int, bool) {
+			live := m.live(e.clock.Now())
+			if len(live) == 0 {
+				return 0, false
+			}
+			i := rapid.IntRange(0, len(live)-1).Draw(rt, "pick")
+			return m.index(live[i].text), true
+		}
+
+		steps := rapid.IntRange(1, 40).Draw(rt, "steps")
+		for range steps {
+			now := e.clock.Now()
+			switch op := rapid.IntRange(0, 8).Draw(rt, "op"); op {
+			case 0, 1: // create
+				text := rapid.SampledFrom(texts).Draw(rt, "text")
+				if _, _, err := e.svc.Create(ctx, e.user, "web", []byte(text)); err != nil {
+					rt.Fatal(err)
+				}
+				m.create(text, now)
+			case 2: // toggle pin
+				if i, ok := pickLive(rt); ok {
+					p := !m.list[i].pinned
+					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].text), items.Patch{Pinned: &p}); err != nil {
+						rt.Fatal(err)
+					}
+					m.list[i].pinned = p
+				}
+			case 3: // toggle sensitive
+				if i, ok := pickLive(rt); ok {
+					s := !m.list[i].sensitive
+					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].text), items.Patch{Sensitive: &s}); err != nil {
+						rt.Fatal(err)
+					}
+					m.list[i].sensitive = s
+					m.list[i].expires = time.Time{}
+					if s {
+						m.list[i].expires = now.Add(cfg.SensitiveTTL)
+					}
+				}
+			case 4: // delete
+				if i, ok := pickLive(rt); ok {
+					if err := e.svc.Delete(ctx, e.user, idOf(m.list[i].text)); err != nil {
+						rt.Fatal(err)
+					}
+					m.list = slices.Delete(m.list, i, i+1)
+				}
+			case 5: // clear
+				if _, err := e.svc.Clear(ctx, e.user); err != nil {
+					rt.Fatal(err)
+				}
+				live := m.live(now)
+				m.list = slices.DeleteFunc(m.list, func(it mItem) bool {
+					return !it.pinned && slices.ContainsFunc(live, func(l mItem) bool { return l.text == it.text })
+				})
+			case 6: // time moves forward
+				d := rapid.SampledFrom([]time.Duration{time.Second, 10 * time.Minute, 15 * time.Minute, time.Hour, 24 * time.Hour}).Draw(rt, "forward")
+				e.clock.Advance(d)
+			case 7: // the system clock jumps back
+				d := rapid.SampledFrom([]time.Duration{time.Second, time.Hour}).Draw(rt, "back")
+				e.clock.Set(now.Add(-d))
+			case 8:
+				if err := e.svc.Sweep(ctx); err != nil {
+					rt.Fatal(err)
+				}
+				m.sweep(now)
+			}
+
+			now = e.clock.Now()
+			page := rapid.IntRange(1, 4).Draw(rt, "page")
+			got, want := viewsDesc(e.all(rt, e.user, page)), m.visible(now)
+			if !slices.Equal(got, want) {
+				rt.Fatalf("list mismatch\n got %v\nwant %v", got, want)
+			}
+
+			q := rapid.SampledFrom([]string{"a", "B", "x"}).Draw(rt, "q")
+			var found []items.View
+			cursor := ""
+			for {
+				vs, next, err := e.svc.Search(ctx, e.user, q, cursor, page)
+				if err != nil {
+					rt.Fatal(err)
+				}
+				found = append(found, vs...)
+				if next == "" {
+					break
+				}
+				cursor = next
+			}
+			var wantFound []string
+			for _, it := range m.live(now) {
+				if strings.Contains(strings.ToLower(it.text), strings.ToLower(q)) {
+					wantFound = append(wantFound, describe(it.text, it.pinned, it.sensitive, it.expires))
+				}
+			}
+			if gotFound := viewsDesc(found); !slices.Equal(gotFound, wantFound) {
+				rt.Fatalf("search %q mismatch\n got %v\nwant %v", q, gotFound, wantFound)
+			}
+		}
+	})
+}

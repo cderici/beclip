@@ -83,6 +83,14 @@ func (f *Fake) Advance(d time.Duration) {
 	}
 }
 
+// HasTickers reports whether any ticker is running. Tests use it to wait
+// until the code under test has created its ticker.
+func (f *Fake) HasTickers() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.tickers) > 0
+}
+
 // Set moves the clock to t, forward or backward, without firing tickers.
 // Tests use it to simulate the system clock jumping.
 func (f *Fake) Set(t time.Time) {

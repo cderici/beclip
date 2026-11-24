@@ -1,0 +1,236 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/cderici/beclip/internal/items"
+)
+
+// ItemRepo implements items.Repo.
+type ItemRepo struct{ db *DB }
+
+// Items returns the item repository.
+func (d *DB) Items() ItemRepo { return ItemRepo{d} }
+
+const itemCols = "id, user_id, kind, mime, size, content_mac, content, source, created_at, pinned, sensitive, expires_at"
+
+// live is the condition for items that have not expired at the time bound
+// to the named parameter :now.
+const live = "(expires_at IS NULL OR expires_at > :now)"
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanItem(s scanner) (items.Record, error) {
+	var r items.Record
+	var created int64
+	var expires sql.NullInt64
+	err := s.Scan(&r.ID, &r.UserID, &r.Kind, &r.MIME, &r.Size, &r.MAC, &r.Sealed,
+		&r.Source, &created, &r.Pinned, &r.Sensitive, &expires)
+	r.CreatedAt, r.ExpiresAt = fromMS(created), fromNullMS(expires)
+	return r, err
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func getItem(ctx context.Context, q querier, userID int64, id string, now time.Time) (items.Record, error) {
+	r, err := scanItem(q.QueryRowContext(ctx,
+		"SELECT "+itemCols+" FROM items WHERE user_id = :user AND id = :id AND "+live,
+		sql.Named("user", userID), sql.Named("id", id), sql.Named("now", ms(now))))
+	if errors.Is(err, sql.ErrNoRows) {
+		return items.Record{}, items.ErrNotFound
+	}
+	return r, err
+}
+
+func (r ItemRepo) WithTx(ctx context.Context, fn func(items.TxRepo) error) error {
+	tx, err := r.db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(itemTx{ctx, tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// before returns the cursor bound: every valid ULID sorts below "~".
+func before(cursor string) string {
+	if cursor == "" {
+		return "~"
+	}
+	return cursor
+}
+
+func (r ItemRepo) List(ctx context.Context, userID int64, cursor string, limit int, now time.Time) ([]items.Record, error) {
+	rows, err := r.db.sql.QueryContext(ctx,
+		"SELECT "+itemCols+" FROM items WHERE user_id = :user AND id < :before AND "+live+
+			" ORDER BY id DESC LIMIT :limit",
+		sql.Named("user", userID), sql.Named("before", before(cursor)),
+		sql.Named("now", ms(now)), sql.Named("limit", limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []items.Record
+	for rows.Next() {
+		rec, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (r ItemRepo) Scan(ctx context.Context, userID int64, cursor string, now time.Time, fn func(items.Record) (bool, error)) error {
+	rows, err := r.db.sql.QueryContext(ctx,
+		"SELECT "+itemCols+" FROM items WHERE user_id = :user AND id < :before AND "+live+
+			" ORDER BY id DESC",
+		sql.Named("user", userID), sql.Named("before", before(cursor)), sql.Named("now", ms(now)))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		rec, err := scanItem(rows)
+		if err != nil {
+			return err
+		}
+		more, err := fn(rec)
+		if err != nil || !more {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (r ItemRepo) Get(ctx context.Context, userID int64, id string, now time.Time) (items.Record, error) {
+	return getItem(ctx, r.db.sql, userID, id, now)
+}
+
+func (r ItemRepo) MaxID(ctx context.Context) (string, error) {
+	var id sql.NullString
+	err := r.db.sql.QueryRowContext(ctx, "SELECT MAX(id) FROM items").Scan(&id)
+	return id.String, err
+}
+
+type itemTx struct {
+	ctx context.Context
+	tx  *sql.Tx
+}
+
+func (t itemTx) FindByMAC(userID int64, mac []byte) (items.Record, bool, error) {
+	rec, err := scanItem(t.tx.QueryRowContext(t.ctx,
+		"SELECT "+itemCols+" FROM items WHERE user_id = ? AND content_mac = ?", userID, mac))
+	if errors.Is(err, sql.ErrNoRows) {
+		return items.Record{}, false, nil
+	}
+	return rec, err == nil, err
+}
+
+func (t itemTx) Insert(r items.Record) error {
+	_, err := t.tx.ExecContext(t.ctx,
+		"INSERT INTO items ("+itemCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		r.ID, r.UserID, r.Kind, r.MIME, r.Size, r.MAC, r.Sealed, r.Source,
+		ms(r.CreatedAt), r.Pinned, r.Sensitive, nullMS(r.ExpiresAt))
+	return err
+}
+
+func (t itemTx) Rekey(oldID string, r items.Record) error {
+	res, err := t.tx.ExecContext(t.ctx,
+		"UPDATE items SET id = ?, created_at = ?, content = ?, expires_at = ? WHERE id = ? AND user_id = ?",
+		r.ID, ms(r.CreatedAt), r.Sealed, nullMS(r.ExpiresAt), oldID, r.UserID)
+	return oneRow(res, err)
+}
+
+func (t itemTx) Get(userID int64, id string, now time.Time) (items.Record, error) {
+	return getItem(t.ctx, t.tx, userID, id, now)
+}
+
+func (t itemTx) SetFlags(userID int64, id string, pinned, sensitive bool, expiresAt time.Time) error {
+	res, err := t.tx.ExecContext(t.ctx,
+		"UPDATE items SET pinned = ?, sensitive = ?, expires_at = ? WHERE user_id = ? AND id = ?",
+		pinned, sensitive, nullMS(expiresAt), userID, id)
+	return oneRow(res, err)
+}
+
+func (t itemTx) Delete(userID int64, id string, now time.Time) (bool, error) {
+	res, err := t.tx.ExecContext(t.ctx,
+		"DELETE FROM items WHERE user_id = :user AND id = :id AND "+live,
+		sql.Named("user", userID), sql.Named("id", id), sql.Named("now", ms(now)))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (t itemTx) DeleteUnpinned(userID int64, now time.Time) ([]string, error) {
+	refs, err := t.deleteReturning(
+		"DELETE FROM items WHERE user_id = :user AND pinned = 0 AND "+live+" RETURNING user_id, id",
+		sql.Named("user", userID), sql.Named("now", ms(now)))
+	ids := make([]string, len(refs))
+	for i, r := range refs {
+		ids[i] = r.ID
+	}
+	return ids, err
+}
+
+func (t itemTx) DeleteExpired(now time.Time) ([]items.Ref, error) {
+	return t.deleteReturning(
+		"DELETE FROM items WHERE expires_at <= ? RETURNING user_id, id", ms(now))
+}
+
+func (t itemTx) DeleteUnpinnedBefore(cutoff time.Time) ([]items.Ref, error) {
+	return t.deleteReturning(
+		"DELETE FROM items WHERE pinned = 0 AND created_at < ? RETURNING user_id, id", ms(cutoff))
+}
+
+func (t itemTx) DeleteUnpinnedBeyond(n int) ([]items.Ref, error) {
+	return t.deleteReturning(`
+		DELETE FROM items WHERE id IN (
+		  SELECT id FROM (
+		    SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id DESC) AS rn
+		    FROM items WHERE pinned = 0
+		  ) WHERE rn > ?
+		) RETURNING user_id, id`, n)
+}
+
+func (t itemTx) deleteReturning(query string, args ...any) ([]items.Ref, error) {
+	rows, err := t.tx.QueryContext(t.ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []items.Ref
+	for rows.Next() {
+		var r items.Ref
+		if err := rows.Scan(&r.UserID, &r.ID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func oneRow(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return items.ErrNotFound
+	}
+	return nil
+}

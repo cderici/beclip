@@ -6,13 +6,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/cderici/beclip/internal/clock"
 )
 
 // testEnv returns a valid environment with a key file and data dir under t.TempDir.
@@ -127,6 +132,13 @@ func TestServeLifecycle(t *testing.T) {
 		}
 	}
 
+	if fi, err := os.Stat(filepath.Join(env["BECLIP_DATA_DIR"], "beclip.db")); err != nil || fi.Size() == 0 {
+		t.Errorf("database file: %v", err)
+	}
+	if fi, err := os.Stat(env["BECLIP_DATA_DIR"]); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("data dir mode: %v %v", fi.Mode().Perm(), err)
+	}
+
 	cancel()
 	select {
 	case code := <-done:
@@ -136,4 +148,70 @@ func TestServeLifecycle(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve did not stop")
 	}
+}
+
+func TestSweeperRunsOnEachTickAndLogsErrors(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := make(chan string, 10)
+	ok := func(context.Context) error { calls <- "ok"; return nil }
+	bad := func(context.Context) error { calls <- "bad"; return errors.New("disk full") }
+	var logBuf syncBuffer
+	log := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	stopped := make(chan struct{})
+	go func() { runSweeper(ctx, clk, 30*time.Second, log, ok, bad); close(stopped) }()
+
+	waitTicker(t, clk)
+	clk.Advance(29 * time.Second)
+	select {
+	case c := <-calls:
+		t.Fatalf("sweep %q ran before the interval", c)
+	case <-time.After(20 * time.Millisecond):
+	}
+	clk.Advance(time.Second)
+	for _, want := range []string{"ok", "bad"} {
+		select {
+		case got := <-calls:
+			if got != want {
+				t.Fatalf("call %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("sweep %q did not run", want)
+		}
+	}
+	cancel()
+	<-stopped
+	if !strings.Contains(logBuf.String(), `"msg":"sweep failed","err":"disk full"`) {
+		t.Fatalf("log %q", logBuf.String())
+	}
+}
+
+// waitTicker waits until the goroutine under test has created its ticker.
+func waitTicker(t *testing.T, clk *clock.Fake) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !clk.HasTickers() {
+		if time.Now().After(deadline) {
+			t.Fatal("no ticker created")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

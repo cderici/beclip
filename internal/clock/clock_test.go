@@ -132,8 +132,17 @@ func TestFakeTickersAreIndependent(t *testing.T) {
 
 func TestFakeTickerStop(t *testing.T) {
 	f := NewFake(t0)
+	if f.HasTickers() {
+		t.Fatal("new clock has tickers")
+	}
 	tk := f.NewTicker(time.Second)
+	if !f.HasTickers() {
+		t.Fatal("HasTickers false after NewTicker")
+	}
 	tk.Stop()
+	if f.HasTickers() {
+		t.Fatal("HasTickers true after Stop")
+	}
 	f.Advance(5 * time.Second)
 	if _, ok := recv(t, tk); ok {
 		t.Fatal("stopped ticker ticked")
