@@ -17,8 +17,8 @@ const (
 	maxPage     = 200
 )
 
-// itemJSON is the wire form of an item, used by the list and by
-// single-item responses, so both always agree.
+// itemJSON is the wire form of an item, used by the list, by single-item
+// responses and by live events, so all three always agree.
 type itemJSON struct {
 	ID        string  `json:"id"`
 	Kind      string  `json:"kind"`

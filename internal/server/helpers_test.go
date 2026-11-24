@@ -41,7 +41,7 @@ type app struct {
 	items   *items.Service
 	hub     *events.Hub
 	logs    *syncBuffer
-	handler http.Handler
+	handler *Server
 }
 
 // testProxy is the trusted proxy every test request passes through.
@@ -128,6 +128,7 @@ func newAppWith(t *testing.T, o appOptions) *app {
 		Ready:          db.Ping,
 		Auth:           a,
 		Items:          it,
+		Hub:            hub,
 		Clock:          clk,
 		Log:            slog.New(slog.NewJSONHandler(logs, nil)),
 	}
@@ -164,6 +165,22 @@ type response struct {
 
 func (c *client) do(method, path, contentType, body string) response {
 	c.app.t.Helper()
+	rec := httptest.NewRecorder()
+	c.app.handler.ServeHTTP(rec, c.request(method, path, contentType, body))
+	res := rec.Result()
+	b, _ := io.ReadAll(res.Body)
+	for _, ck := range res.Cookies() {
+		if ck.MaxAge < 0 {
+			delete(c.cookies, ck.Name)
+		} else {
+			c.cookies[ck.Name] = ck
+		}
+	}
+	return response{code: rec.Code, body: string(b), header: res.Header, cookies: res.Cookies()}
+}
+
+// request builds a request from this client, as the proxy forwards it.
+func (c *client) request(method, path, contentType, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = testProxy + ":4242"
 	req.Header.Set("X-Forwarded-For", c.ip)
@@ -177,18 +194,7 @@ func (c *client) do(method, path, contentType, body string) response {
 	for _, ck := range c.cookies {
 		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
 	}
-	rec := httptest.NewRecorder()
-	c.app.handler.ServeHTTP(rec, req)
-	res := rec.Result()
-	b, _ := io.ReadAll(res.Body)
-	for _, ck := range res.Cookies() {
-		if ck.MaxAge < 0 {
-			delete(c.cookies, ck.Name)
-		} else {
-			c.cookies[ck.Name] = ck
-		}
-	}
-	return response{code: rec.Code, body: string(b), header: res.Header, cookies: res.Cookies()}
+	return req
 }
 
 func (c *client) postJSON(path, body string) response {

@@ -71,7 +71,7 @@ GET    /api/items/{id}/raw
 PATCH  /api/items/{id}                   {pinned, sensitive}
 DELETE /api/items/{id}
 DELETE /api/items                        clear all unpinned
-GET    /api/events                       SSE: item.created / item.deleted
+GET    /api/events                       SSE: item.created / item.updated / item.deleted (ids)
 POST   /share                            Web Share Target (PWA, Android)
 POST   /api/enrollments                  one-time link for a new device
 POST   /auth/webauthn/{register,login}/{begin,finish}

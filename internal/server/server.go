@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cderici/beclip/internal/auth"
+	"github.com/cderici/beclip/internal/clock"
+	"github.com/cderici/beclip/internal/events"
 	"github.com/cderici/beclip/internal/items"
 )
 
@@ -25,6 +28,7 @@ type Auth interface {
 	ValidateSession(ctx context.Context, token string) (auth.Session, error)
 	Logout(ctx context.Context, token, ip string) error
 	CreateEnrollmentFor(ctx context.Context, userID int64, ip string) (string, time.Time, error)
+	SessionStillValid(ctx context.Context, id []byte) (bool, error)
 }
 
 // Items is what the HTTP layer needs from the item service.
@@ -39,9 +43,16 @@ type Items interface {
 	MaxTextBytes() int64
 }
 
-// Clock tells the time.
+// Hub is what the HTTP layer needs from the event hub.
+type Hub interface {
+	Subscribe(userID int64, session string, buffer int) *events.Subscription
+	CloseSession(session string)
+}
+
+// Clock tells the time and makes tickers.
 type Clock interface {
 	Now() time.Time
+	NewTicker(d time.Duration) clock.Ticker
 }
 
 // Deps are the parts and settings the HTTP layer uses.
@@ -54,6 +65,7 @@ type Deps struct {
 	Ready func(context.Context) error
 	Auth  Auth
 	Items Items
+	Hub   Hub
 	Clock Clock
 	Log   *slog.Logger
 }
@@ -103,16 +115,36 @@ var routes = []route{
 	{"GET", "/api/items/{id}/raw", session, noLimit, (*srv).rawItem},
 	{"PATCH", "/api/items/{id}", session, noLimit, (*srv).updateItem},
 	{"DELETE", "/api/items/{id}", session, noLimit, (*srv).deleteItem},
+	{"GET", "/api/events", session, noLimit, (*srv).streamEvents},
 }
 
 type srv struct {
 	Deps
 	scheme   string // scheme of Origin
 	limiters map[limit]*limiter
+	stop     chan struct{} // closed by CloseStreams
+	stopOnce sync.Once
+	// writeTimeout bounds each write to an event stream (tests shorten it).
+	writeTimeout time.Duration
+}
+
+// Server is the HTTP handler for the whole service.
+type Server struct {
+	http.Handler
+	s *srv
+}
+
+// CloseStreams tells every open event stream to end. Call it when the
+// HTTP server shuts down (http.Server.RegisterOnShutdown), because streams
+// never end on their own. A stream blocked writing to a client that
+// stopped reading ends only when its write deadline passes or its
+// connection is closed (http.Server.Close).
+func (h *Server) CloseStreams() {
+	h.s.stopOnce.Do(func() { close(h.s.stop) })
 }
 
 // New returns the HTTP handler for the whole service.
-func New(d Deps) http.Handler {
+func New(d Deps) *Server {
 	if d.Log == nil {
 		d.Log = discardLogger
 	}
@@ -123,6 +155,8 @@ func New(d Deps) http.Handler {
 			authLimit:  newLimiter(10, 10),
 			createItem: newLimiter(120, 30),
 		},
+		stop:         make(chan struct{}),
+		writeTimeout: streamWriteTimeout,
 	}
 	mux := http.NewServeMux()
 	for _, rt := range routes {
@@ -148,7 +182,7 @@ func New(d Deps) http.Handler {
 			inner.ServeHTTP(w, r)
 		}))
 	}
-	return s.outer(mux)
+	return &Server{Handler: s.outer(mux), s: s}
 }
 
 func (s *srv) healthz(w http.ResponseWriter, r *http.Request) {

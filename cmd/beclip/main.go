@@ -125,6 +125,7 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 		Ready:          db.Ping,
 		Auth:           authSvc,
 		Items:          itemSvc,
+		Hub:            hub,
 		Clock:          clk,
 		Log:            log,
 	})
@@ -140,6 +141,7 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+	srv.RegisterOnShutdown(handler.CloseStreams)
 	log.Info("listening", "addr", ln.Addr().String())
 
 	errc := make(chan error, 1)
@@ -149,9 +151,7 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 		return err
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	if err := shutdown(srv, shutdownTimeout, log); err != nil {
 		return err
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
@@ -195,6 +195,23 @@ func adminCmd(ctx context.Context, args []string, getenv func(string) string, st
 	}
 	link := func(token string) string { return server.EnrollLink(cfg.Origin, token) }
 	return false, admin.Enroll(ctx, authSvc, link, *name, stdout)
+}
+
+// shutdownTimeout is how long serve waits for requests to finish when it
+// stops, before it closes the remaining connections.
+const shutdownTimeout = 10 * time.Second
+
+// shutdown stops srv gracefully. A request still running after timeout
+// (for example an event stream blocked writing to a client that stopped
+// reading) has its connection closed instead.
+func shutdown(srv *http.Server, timeout time.Duration, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Warn("graceful shutdown timed out; closing connections", "err", err)
+		return srv.Close()
+	}
+	return nil
 }
 
 // sweepInterval is how often expiry and retention run.

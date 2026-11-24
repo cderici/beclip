@@ -612,3 +612,26 @@ func TestEnrollmentNameValidation(t *testing.T) {
 		t.Fatalf("64-rune name: %v", err)
 	}
 }
+
+func TestSessionStillValid(t *testing.T) {
+	e := newEnv(t)
+	sess, _ := e.register(t, newDevice(), e.enroll(t), "key")
+	got, err := e.svc.ValidateSession(context.Background(), sess.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.svc.SessionStillValid(context.Background(), got.ID); !ok || err != nil {
+		t.Fatalf("live session: %v %v", ok, err)
+	}
+	e.clock.Advance(30 * 24 * time.Hour)
+	if ok, err := e.svc.SessionStillValid(context.Background(), got.ID); ok || err != nil {
+		t.Fatalf("expired session: %v %v", ok, err)
+	}
+	if ok, err := e.svc.SessionStillValid(context.Background(), []byte("missing")); ok || err != nil {
+		t.Fatalf("missing session: %v %v", ok, err)
+	}
+	e.db.Close()
+	if ok, err := e.svc.SessionStillValid(context.Background(), got.ID); ok || err == nil {
+		t.Fatalf("closed database: %v %v", ok, err)
+	}
+}

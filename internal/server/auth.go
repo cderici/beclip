@@ -188,6 +188,7 @@ func (s *srv) logout(w http.ResponseWriter, r *http.Request) {
 		s.authError(w, err)
 		return
 	}
+	s.Hub.CloseSession(sessionStreamKey(sessionFrom(r.Context()).ID))
 	clearCookie(w, sessionCookie)
 	w.WriteHeader(http.StatusNoContent)
 }

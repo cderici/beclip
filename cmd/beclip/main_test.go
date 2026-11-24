@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/descope/virtualwebauthn"
 
 	"github.com/cderici/beclip/internal/clock"
 )
@@ -264,5 +268,170 @@ func TestAdminEnroll(t *testing.T) {
 	if code := run(context.Background(), []string{"admin", "enroll"}, getenv(env), io.Discard, &errOut); code != 1 ||
 		errOut.String() != "beclip: BECLIP_PUBLIC_URL: required\n" {
 		t.Fatalf("missing config: code %d, stderr %q", code, errOut.String())
+	}
+}
+
+// liveServe is "beclip serve" running on a free port with one signed-in
+// session, made with a software passkey over real HTTP.
+type liveServe struct {
+	port    int
+	base    string
+	session string
+	cancel  context.CancelFunc
+	done    chan int
+	logs    *syncBuffer
+}
+
+func startServe(t *testing.T) *liveServe {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	env := testEnv(t)
+	base := fmt.Sprintf("http://localhost:%d", port)
+	env["BECLIP_LISTEN"] = fmt.Sprintf("127.0.0.1:%d", port)
+	env["BECLIP_PUBLIC_URL"] = base
+
+	var out bytes.Buffer
+	if code := run(context.Background(), []string{"admin", "enroll"}, getenv(env), &out, io.Discard); code != 0 {
+		t.Fatalf("admin enroll: %d", code)
+	}
+	_, token, _ := strings.Cut(strings.TrimSpace(out.String()), "#t=")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ls := &liveServe{port: port, base: base, cancel: cancel, done: make(chan int, 1), logs: &syncBuffer{}}
+	go func() { ls.done <- run(ctx, []string{"serve"}, getenv(env), ls.logs, io.Discard) }()
+	waitHTTP(t, fmt.Sprintf("http://127.0.0.1:%d/healthz", port))
+
+	rp := virtualwebauthn.RelyingParty{ID: "localhost", Name: "BeClip", Origin: base}
+	authr := virtualwebauthn.NewAuthenticator()
+	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
+	cookies := map[string]string{}
+	post := func(path, body string) string {
+		b, c := ls.post(t, path, "application/json", body, cookies)
+		for k, v := range c {
+			cookies[k] = v
+		}
+		return b
+	}
+	opts, err := virtualwebauthn.ParseAttestationOptions(post("/auth/webauthn/register/begin", `{"token":"`+token+`","label":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("/auth/webauthn/register/finish", virtualwebauthn.CreateAttestationResponse(rp, authr, cred, *opts))
+	ls.session = cookies["__Host-beclip_session"]
+	return ls
+}
+
+// post sends a same-origin POST and returns the body and the cookies set.
+func (ls *liveServe) post(t *testing.T, path, ctype, body string, cookies map[string]string) (string, map[string]string) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d%s", ls.port, path), strings.NewReader(body))
+	req.Header.Set("Origin", ls.base)
+	req.Header.Set("Content-Type", ctype)
+	for k, v := range cookies {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	set := map[string]string{}
+	for _, c := range resp.Cookies() {
+		set[c.Name] = c.Value
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		t.Fatalf("%s: %d %s", path, resp.StatusCode, b)
+	}
+	return string(b), set
+}
+
+// waitExit cancels serve and checks that it shut down gracefully: exit
+// code 0, no forced close of connections, and well within the shutdown
+// budget.
+func (ls *liveServe) waitExit(t *testing.T) {
+	t.Helper()
+	start := time.Now()
+	ls.cancel()
+	select {
+	case code := <-ls.done:
+		took := time.Since(start)
+		if code != 0 || took > shutdownTimeout*8/10 || strings.Contains(ls.logs.String(), "graceful shutdown timed out") {
+			t.Fatalf("exit %d after %v; logs:\n%s", code, took, ls.logs.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
+// TestServeShutdownClosesStreams checks that cancelling the context stops
+// the server promptly while a stream is open.
+func TestServeShutdownClosesStreams(t *testing.T) {
+	ls := startServe(t)
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/events", ls.port), nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-beclip_session", Value: ls.session})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("stream: %v %v", resp, err)
+	}
+	defer resp.Body.Close()
+	ls.waitExit(t)
+}
+
+// TestShutdownClosesStuckConnections runs shutdown against a server whose
+// handler ignores the shutdown, as a stream blocked in a write does.
+func TestShutdownClosesStuckConnections(t *testing.T) {
+	entered := make(chan struct{})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		close(entered)
+		<-r.Context().Done() // Shutdown doesn't cancel this; closing the connection does
+	})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(ln)
+	resp, err := http.Get("http://" + ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	var logs syncBuffer
+	start := time.Now()
+	if err := shutdown(srv, 200*time.Millisecond, slog.New(slog.NewJSONHandler(&logs, nil))); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("shutdown took %v", d)
+	}
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("the stuck connection was not closed")
+	}
+	if !strings.Contains(logs.String(), `"msg":"graceful shutdown timed out; closing connections"`) {
+		t.Fatalf("log %s", logs.String())
+	}
+}
+
+func waitHTTP(t *testing.T, url string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := http.Get(url)
+		if err == nil {
+			resp.Body.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never answered: %v", url, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

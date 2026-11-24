@@ -553,6 +553,16 @@ func (s *Service) ValidateSession(ctx context.Context, token string) (Session, e
 	return sess, err
 }
 
+// SessionStillValid reports whether the session with this ID exists and
+// has not expired. Long-lived streams call it periodically.
+func (s *Service) SessionStillValid(ctx context.Context, id []byte) (bool, error) {
+	_, err := s.repo.Session(ctx, id, s.clock.Now())
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Logout deletes the session of a token.
 func (s *Service) Logout(ctx context.Context, token, ip string) error {
 	sess, err := s.ValidateSession(ctx, token)
