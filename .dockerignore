@@ -1,0 +1,9 @@
+.git
+**/node_modules
+e2e/test-results
+.webtest
+web/dist/app.js
+beclip
+deploy/data
+deploy/beclip_key
+deploy/.env

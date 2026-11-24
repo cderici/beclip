@@ -50,6 +50,7 @@ func splitNonEmpty(s string) []string {
 // list fails the test, so each new package gets a deliberate rule.
 var known = []string{
 	"cmd/beclip",
+	"deploy",
 	"internal/archtest",
 	"internal/admin",
 	"internal/auth",

@@ -1,4 +1,4 @@
-.PHONY: build web test test-web
+.PHONY: build web test test-web e2e
 
 WEB_SRC := $(wildcard web/src/*.ts)
 
@@ -10,7 +10,7 @@ web/dist/app.js: $(WEB_SRC)
 web: web/dist/app.js
 
 build: web
-	CGO_ENABLED=0 go build -o beclip ./cmd/beclip
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o beclip ./cmd/beclip
 
 node_modules: package.json package-lock.json
 	npm ci --no-audit --no-fund
@@ -33,3 +33,8 @@ test-web: node_modules
 test: web test-web
 	go vet ./...
 	go test -race ./...
+
+# Browser end-to-end test against the compose stack (needs Docker with the
+# compose plugin; Playwright runs in its own pinned image).
+e2e:
+	./e2e/run.sh

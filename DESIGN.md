@@ -4,7 +4,7 @@ BeClip is a self-hosted, browser-first clipboard that works across devices. You 
 
 The name: beryllium oxide conducts heat almost as well as a metal while staying an electrical insulator. BeClip aims to do the same with your clipboard: move it fast, keep it sealed.
 
-Status: design agreed 2026-11-23. No code yet.
+Status: design agreed 2026-11-23. M1 is implemented.
 
 ## Goals
 

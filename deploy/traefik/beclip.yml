@@ -1,0 +1,21 @@
+# Traefik file-provider route to BeClip. Replace the host name, the
+# entrypoint and resolver names with yours, and the server URL with the
+# address of the machine that runs the compose stack.
+#
+# Traefik replaces any X-Forwarded-For a client sends and sets
+# X-Forwarded-Proto, so set BECLIP_TRUSTED_PROXIES to the address BeClip
+# sees for Traefik (see ../README.md). The event stream needs no extra
+# setting: Traefik passes it through unbuffered.
+http:
+  routers:
+    beclip:
+      rule: Host(`clip.example.com`)
+      entryPoints: [websecure]
+      service: beclip
+      tls:
+        certResolver: letsencrypt
+  services:
+    beclip:
+      loadBalancer:
+        servers:
+          - url: "http://192.0.2.10:8080"

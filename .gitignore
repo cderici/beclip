@@ -4,3 +4,8 @@ web/dist/*
 node_modules/
 testdata/rapid/
 .webtest/
+e2e/node_modules/
+e2e/test-results/
+deploy/data/
+deploy/beclip_key
+deploy/.env

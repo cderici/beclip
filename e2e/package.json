@@ -1,0 +1,8 @@
+{
+  "name": "beclip-e2e",
+  "private": true,
+  "description": "Browser end-to-end test of BeClip. Runs inside the Playwright image; see the Makefile target e2e.",
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

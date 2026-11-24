@@ -1,0 +1,9 @@
+# Caddy in front of BeClip. Caddy gets the TLS certificate and sets
+# X-Forwarded-For and X-Forwarded-Proto. Set BECLIP_TRUSTED_PROXIES to the
+# address BeClip sees for Caddy (see ../README.md).
+clip.example.com {
+	reverse_proxy 192.0.2.10:8080 {
+		# Pass the event stream through without buffering.
+		flush_interval -1
+	}
+}
