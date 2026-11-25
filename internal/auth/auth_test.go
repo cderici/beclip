@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -633,5 +634,110 @@ func TestSessionStillValid(t *testing.T) {
 	e.db.Close()
 	if ok, err := e.svc.SessionStillValid(context.Background(), got.ID); ok || err == nil {
 		t.Fatalf("closed database: %v %v", ok, err)
+	}
+}
+
+func TestListAndDeletePasskeys(t *testing.T) {
+	e := newEnv(t)
+	laptop, phone := newDevice(), newDevice()
+	lsess, _ := e.register(t, laptop, e.enroll(t), "laptop")
+	e.clock.Advance(time.Minute)
+	psess, _ := e.register(t, phone, e.enroll(t), "phone")
+	pks, err := e.svc.ListPasskeys(context.Background())
+	if err != nil || len(pks) != 2 || pks[0].Label != "laptop" || pks[1].Label != "phone" {
+		t.Fatalf("list %+v %v", pks, err)
+	}
+	prefix := strings.ToUpper(hex.EncodeToString(pks[1].ID)[:8]) // case doesn't matter
+	deleted, left, err := e.svc.DeletePasskey(context.Background(), prefix, "local")
+	if err != nil || deleted.Label != "phone" || left != 1 {
+		t.Fatalf("delete: %+v %d %v", deleted, left, err)
+	}
+	if _, err := e.svc.ValidateSession(context.Background(), psess.Token); !errors.Is(err, auth.ErrInvalidSession) {
+		t.Fatalf("deleted passkey's session: %v", err)
+	}
+	if _, err := e.svc.ValidateSession(context.Background(), lsess.Token); err != nil {
+		t.Fatalf("other passkey's session ended: %v", err)
+	}
+	if got := e.audit(t); got[len(got)-1] != "passkey.deleted" {
+		t.Fatalf("audit %v", got)
+	}
+	if _, err := e.login(t, phone); !errors.Is(err, auth.ErrVerification) {
+		t.Fatalf("login with deleted passkey: %v", err)
+	}
+	// Deleting the last passkey is allowed; the user stays, and an admin
+	// link can add a new passkey for it.
+	if _, left, err := e.svc.DeletePasskey(context.Background(), hex.EncodeToString(pks[0].ID), "local"); err != nil || left != 0 {
+		t.Fatalf("delete last: %d %v", left, err)
+	}
+	s3, err := e.register(t, newDevice(), e.enroll(t), "new laptop")
+	if err != nil || s3.UserID != lsess.UserID {
+		t.Fatalf("recovery: %+v %v", s3, err)
+	}
+}
+
+func TestDeletePasskeyPrefixRules(t *testing.T) {
+	e := newEnv(t)
+	sess, _ := e.register(t, newDevice(), e.enroll(t), "real")
+	// Two passkeys whose IDs share the prefix "abcd".
+	for _, id := range []string{"abcd01", "abcd02"} {
+		if _, err := e.raw.Exec(`INSERT INTO passkeys (id, user_id, credential, label, created_at) VALUES (x'`+id+`', ?, x'7b7d', ?, 0)`, sess.UserID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := map[string]error{
+		"":      auth.ErrBadPrefix,
+		"xyz":   auth.ErrBadPrefix,
+		"ab cd": auth.ErrBadPrefix,
+		"ABCD":  auth.ErrAmbiguous,
+		"ffff9": auth.ErrNotFound,
+	}
+	for prefix, want := range cases {
+		if _, _, err := e.svc.DeletePasskey(context.Background(), prefix, "local"); !errors.Is(err, want) {
+			t.Errorf("prefix %q: %v, want %v", prefix, err, want)
+		}
+	}
+	pks, _ := e.svc.ListPasskeys(context.Background())
+	if len(pks) != 3 {
+		t.Fatalf("a refused delete removed something: %d passkeys", len(pks))
+	}
+	if _, _, err := e.svc.DeletePasskey(context.Background(), "abcd", "local"); err == nil ||
+		err.Error() != "auth: the passkey id prefix matches more than one passkey: abcd01, abcd02" {
+		t.Fatalf("ambiguity error should list the matches: %v", err)
+	}
+	// A full ID wins even when it is also a prefix of another ID.
+	if _, err := e.raw.Exec(`INSERT INTO passkeys (id, user_id, credential, label, created_at) VALUES (x'abcd', ?, x'7b7d', 'short', 0)`, sess.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := e.svc.DeletePasskey(context.Background(), "abcd", "local"); err != nil || p.Label != "short" {
+		t.Fatalf("exact short id: %+v %v", p, err)
+	}
+	if p, _, err := e.svc.DeletePasskey(context.Background(), "abcd02", "local"); err != nil || p.Label != "abcd02" {
+		t.Fatalf("exact id: %+v %v", p, err)
+	}
+}
+
+func TestRevokeAllSessions(t *testing.T) {
+	e := newEnv(t)
+	d := newDevice()
+	s1, _ := e.register(t, d, e.enroll(t), "key")
+	s2, _ := e.login(t, d)
+	if _, err := e.raw.Exec(`INSERT INTO sessions (id, user_id, passkey_id, created_at, expires_at, user_agent)
+		SELECT x'ee', user_id, id, 0, 1, 'expired' FROM passkeys LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.svc.RevokeAllSessions(context.Background(), "local")
+	if err != nil || n != 2 {
+		t.Fatalf("revoke: %d %v", n, err)
+	}
+	for _, tok := range []string{s1.Token, s2.Token} {
+		if _, err := e.svc.ValidateSession(context.Background(), tok); !errors.Is(err, auth.ErrInvalidSession) {
+			t.Fatalf("session after revoke: %v", err)
+		}
+	}
+	if got := e.audit(t); got[len(got)-1] != "sessions.revoked" {
+		t.Fatalf("audit %v", got)
+	}
+	if _, err := e.login(t, d); err != nil {
+		t.Fatalf("login after revoke: %v", err)
 	}
 }

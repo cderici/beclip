@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,18 +33,22 @@ var (
 	ErrInvalidLabel   = errors.New("auth: passkey label must be 1 to 64 characters")
 	ErrInvalidName    = errors.New("auth: user name must be 1 to 64 characters")
 	ErrPasskeyExists  = errors.New("auth: this passkey is already registered")
+	ErrBadPrefix      = errors.New("auth: a passkey id prefix is one or more hex digits")
+	ErrAmbiguous      = errors.New("auth: the passkey id prefix matches more than one passkey")
 	ErrNotFound       = errors.New("auth: not found")
 )
 
 // Audit event names.
 const (
-	EventLoginOK       = "login.ok"
-	EventLoginFail     = "login.fail"
-	EventPasskeyAdded  = "passkey.added"
-	EventEnrollCreated = "enroll.created"
-	EventEnrollUsed    = "enroll.used"
-	EventLogout        = "logout"
-	EventCloneWarning  = "clone.warning"
+	EventLoginOK         = "login.ok"
+	EventLoginFail       = "login.fail"
+	EventPasskeyAdded    = "passkey.added"
+	EventEnrollCreated   = "enroll.created"
+	EventEnrollUsed      = "enroll.used"
+	EventLogout          = "logout"
+	EventCloneWarning    = "clone.warning"
+	EventPasskeyDeleted  = "passkey.deleted"
+	EventSessionsRevoked = "sessions.revoked"
 )
 
 // User is a stored user.
@@ -118,6 +123,12 @@ type TxRepo interface {
 	RecordPasskeyUse(id, credential []byte, now time.Time) (bool, error)
 	InsertSession(s Session) error
 	DeleteSession(id []byte) error
+	AllPasskeys() ([]Passkey, error)
+	// DeletePasskey removes a passkey; its sessions go with it.
+	DeletePasskey(id []byte) error
+	// DeleteAllSessions removes every session and returns how many had
+	// not expired at now.
+	DeleteAllSessions(now time.Time) (int64, error)
 	Audit(ts time.Time, userID int64, event, ip string) error
 	DeleteExpiredSessions(now time.Time) error
 	DeleteExpiredEnrollments(now time.Time) error
@@ -592,4 +603,77 @@ func (s *Service) Prune(ctx context.Context) error {
 		}
 		return tx.DeleteAuditBefore(now.Add(-s.cfg.AuditRetain))
 	})
+}
+
+// ListPasskeys returns every stored passkey, oldest first.
+func (s *Service) ListPasskeys(ctx context.Context) ([]Passkey, error) {
+	var out []Passkey
+	err := s.repo.WithTx(ctx, func(tx TxRepo) (err error) {
+		out, err = tx.AllPasskeys()
+		return err
+	})
+	return out, err
+}
+
+// DeletePasskey deletes the passkey whose hex ID is prefix, or else the
+// one passkey whose ID starts with prefix, together with its sessions. It
+// returns the passkey and how many are left. A prefix that matches no
+// passkey or several deletes nothing; the error then names the matches.
+func (s *Service) DeletePasskey(ctx context.Context, prefix, ip string) (deleted Passkey, left int, err error) {
+	prefix = strings.ToLower(prefix)
+	if prefix == "" || strings.Trim(prefix, "0123456789abcdef") != "" {
+		return Passkey{}, 0, ErrBadPrefix
+	}
+	now := s.clock.Now()
+	err = s.repo.WithTx(ctx, func(tx TxRepo) error {
+		all, err := tx.AllPasskeys()
+		if err != nil {
+			return err
+		}
+		var matches []Passkey
+		for _, p := range all {
+			h := hex.EncodeToString(p.ID)
+			if h == prefix {
+				matches = []Passkey{p}
+				break
+			}
+			if strings.HasPrefix(h, prefix) {
+				matches = append(matches, p)
+			}
+		}
+		switch len(matches) {
+		case 0:
+			return fmt.Errorf("%w: no passkey id starts with %s", ErrNotFound, prefix)
+		case 1:
+		default:
+			ids := make([]string, len(matches))
+			for i, p := range matches {
+				ids[i] = hex.EncodeToString(p.ID)
+			}
+			return fmt.Errorf("%w: %s", ErrAmbiguous, strings.Join(ids, ", "))
+		}
+		deleted, left = matches[0], len(all)-1
+		if err := tx.DeletePasskey(deleted.ID); err != nil {
+			return err
+		}
+		return tx.Audit(now, deleted.UserID, EventPasskeyDeleted, ip)
+	})
+	if err != nil {
+		return Passkey{}, 0, err
+	}
+	return deleted, left, nil
+}
+
+// RevokeAllSessions ends every session, so every device must sign in
+// again, and returns how many were still valid.
+func (s *Service) RevokeAllSessions(ctx context.Context, ip string) (int, error) {
+	now := s.clock.Now()
+	var n int64
+	err := s.repo.WithTx(ctx, func(tx TxRepo) (err error) {
+		if n, err = tx.DeleteAllSessions(now); err != nil {
+			return err
+		}
+		return tx.Audit(now, 0, EventSessionsRevoked, ip)
+	})
+	return int(n), err
 }

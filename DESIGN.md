@@ -36,7 +36,9 @@ beclip push [text] | < stdin          # add an item (CLI client)
 beclip pull                           # print the newest item
 beclip admin enroll [--name NAME]     # one-time link to register a passkey (bootstrap / recovery)
 beclip admin token create --scope push|read|full [--name phone]
-beclip admin backup <file>            # consistent encrypted snapshot (VACUUM INTO)
+beclip admin passkey list | delete <id>   # lost device: remove a passkey and its sessions
+beclip admin sessions revoke          # sign out every device
+beclip admin backup [--recipient age1...] <file>   # consistent snapshot (VACUUM INTO), encrypted with age
 ```
 
 ### Stack

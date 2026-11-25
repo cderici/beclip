@@ -217,3 +217,46 @@ func (t authTx) DeleteAuditBefore(before time.Time) error {
 	_, err := t.tx.ExecContext(t.ctx, "DELETE FROM audit_log WHERE ts < ?", ms(before))
 	return err
 }
+
+func (t authTx) AllPasskeys() ([]auth.Passkey, error) {
+	rows, err := t.tx.QueryContext(t.ctx,
+		"SELECT id, user_id, credential, label, created_at, last_used_at FROM passkeys ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []auth.Passkey
+	for rows.Next() {
+		var p auth.Passkey
+		var created int64
+		var used sql.NullInt64
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Credential, &p.Label, &created, &used); err != nil {
+			return nil, err
+		}
+		p.CreatedAt, p.LastUsedAt = fromMS(created), fromNullMS(used)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (t authTx) DeletePasskey(id []byte) error {
+	res, err := t.tx.ExecContext(t.ctx, "DELETE FROM passkeys WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return auth.ErrNotFound
+	}
+	return nil
+}
+
+func (t authTx) DeleteAllSessions(now time.Time) (int64, error) {
+	var live int64
+	if err := t.tx.QueryRowContext(t.ctx, "SELECT COUNT(*) FROM sessions WHERE expires_at > ?", ms(now)).Scan(&live); err != nil {
+		return 0, err
+	}
+	_, err := t.tx.ExecContext(t.ctx, "DELETE FROM sessions")
+	return live, err
+}

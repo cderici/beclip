@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -412,5 +413,37 @@ func TestHeartbeatStartsBeforeTheStreamOpens(t *testing.T) {
 	}
 	if a.clock.HasTickers() {
 		t.Fatal("the ticker still runs after the stream ended")
+	}
+}
+
+// TestDeletedPasskeyStreamClosesAtHeartbeat deletes a passkey the way
+// "beclip admin passkey delete" does, from outside the server process,
+// and checks that only that passkey's stream ends, at the next heartbeat.
+func TestDeletedPasskeyStreamClosesAtHeartbeat(t *testing.T) {
+	a, srv := liveServer(t)
+	laptop := a.loggedIn()
+	phone := a.client()
+	link := decode[map[string]string](t, laptop.postJSON("/api/enrollments", "").body)["link"]
+	if res := phone.register(strings.TrimPrefix(link, testOrigin+"/enroll#t="), "phone"); res.code != 204 {
+		t.Fatalf("phone: %d", res.code)
+	}
+	ls, ps := laptop.openStream(t, srv), phone.openStream(t, srv)
+	ls.next(t)
+	ps.next(t)
+	pks, err := a.auth.ListPasskeys(context.Background())
+	if err != nil || len(pks) != 2 {
+		t.Fatalf("passkeys %v %v", pks, err)
+	}
+	phoneKey := pks[0]
+	if phoneKey.Label != "phone" {
+		phoneKey = pks[1]
+	}
+	if _, _, err := a.auth.DeletePasskey(context.Background(), hex.EncodeToString(phoneKey.ID), "local"); err != nil {
+		t.Fatal(err)
+	}
+	a.clock.Advance(25 * time.Second)
+	ps.waitClosed(t)
+	if got := ls.next(t); got != ": ping" {
+		t.Fatalf("laptop stream: %q", got)
 	}
 }

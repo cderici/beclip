@@ -124,6 +124,14 @@ func (d *DB) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
+// VacuumInto writes a consistent copy of the database to path, which must
+// not exist or be an empty file. It runs while other connections read and
+// write.
+func (d *DB) VacuumInto(ctx context.Context, path string) error {
+	_, err := d.sql.ExecContext(ctx, "VACUUM INTO ?", path)
+	return err
+}
+
 func ms(t time.Time) int64 { return t.UnixMilli() }
 
 // nullMS stores the zero time as NULL.

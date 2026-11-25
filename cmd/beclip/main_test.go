@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/descope/virtualwebauthn"
 
 	"github.com/cderici/beclip/internal/clock"
@@ -433,5 +434,51 @@ func waitHTTP(t *testing.T, url string) {
 			t.Fatalf("%s never answered: %v", url, err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAdminRevocationAndBackupCommands(t *testing.T) {
+	env := testEnv(t)
+	runAdmin := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), append([]string{"admin"}, args...), getenv(env), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	if code, out, _ := runAdmin("passkey", "list"); code != 0 || out != "No passkeys. Run \"beclip admin enroll\" to add one.\n" {
+		t.Fatalf("passkey list: %d %q", code, out)
+	}
+	if code, _, errOut := runAdmin("passkey", "delete", "zz"); code != 1 || errOut != "beclip: auth: a passkey id prefix is one or more hex digits\n" {
+		t.Fatalf("passkey delete: %d %q", code, errOut)
+	}
+	if code, out, _ := runAdmin("sessions", "revoke"); code != 0 || out != "Ended 0 sessions. Every device must sign in again.\n" {
+		t.Fatalf("sessions revoke: %d %q", code, out)
+	}
+	target := filepath.Join(t.TempDir(), "b.age")
+	if code, _, errOut := runAdmin("backup", target); code != 1 ||
+		errOut != "beclip: admin: give an age recipient with --recipient or BECLIP_BACKUP_RECIPIENT\n" {
+		t.Fatalf("backup without recipient: %d %q", code, errOut)
+	}
+	id, _ := age.GenerateX25519Identity()
+	if code, out, errOut := runAdmin("backup", "--recipient", id.Recipient().String(), target); code != 0 ||
+		!strings.HasPrefix(out, "Wrote an encrypted backup to "+target) {
+		t.Fatalf("backup with flag: %d %q %q", code, out, errOut)
+	}
+	env["BECLIP_BACKUP_RECIPIENT"] = id.Recipient().String()
+	target2 := filepath.Join(t.TempDir(), "b2.age")
+	if code, _, errOut := runAdmin("backup", target2); code != 0 {
+		t.Fatalf("backup with env recipient: %d %q", code, errOut)
+	}
+	if _, err := os.Stat(target2); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"passkey"}, {"passkey", "list", "x"}, {"passkey", "delete"}, {"passkey", "delete", "a", "b"},
+		{"sessions"}, {"sessions", "revoke", "x"}, {"backup"}, {"backup", "a", "b"},
+		{"passkey", "list", "--recipient", "r"}, {"backup", "--name", "x", "f"}, {"enroll", "--recipient", "r"},
+		{"passkey", "list", "--name", "owner"}, {"sessions", "revoke", "--name", "owner"},
+	} {
+		if code, _, errOut := runAdmin(args...); code != 2 || !strings.Contains(errOut, "usage: beclip <command>") {
+			t.Errorf("args %q: code %d, stderr %q", args, code, errOut)
+		}
 	}
 }

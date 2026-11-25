@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,8 +32,12 @@ import (
 const usage = `usage: beclip <command>
 
 commands:
-  serve                       run the HTTP server
-  admin enroll [--name NAME]  print a one-time link that registers a passkey
+  serve                                 run the HTTP server
+  admin enroll [--name NAME]            print a one-time link that registers a passkey
+  admin passkey list                    list the registered passkeys
+  admin passkey delete ID               delete a passkey (an ID prefix works) and end its sessions
+  admin sessions revoke                 end every session
+  admin backup [--recipient R] FILE     write an age-encrypted snapshot of the database
 `
 
 func main() {
@@ -173,15 +178,36 @@ func openDB(ctx context.Context, cfg config.Config) (*store.DB, error) {
 
 // adminCmd runs "beclip admin ...". usageErr reports a malformed command line.
 func adminCmd(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) (usageErr bool, err error) {
-	if len(args) == 0 || args[0] != "enroll" {
+	cmd := strings.Join(args[:min(len(args), 2)], " ")
+	var rest []string
+	switch {
+	case len(args) >= 1 && args[0] == "enroll":
+		cmd, rest = "enroll", args[1:]
+	case len(args) >= 1 && args[0] == "backup":
+		cmd, rest = "backup", args[1:]
+	case cmd == "passkey list" || cmd == "passkey delete" || cmd == "sessions revoke":
+		rest = args[2:]
+	default:
 		return true, nil
 	}
-	fs := flag.NewFlagSet("admin enroll", flag.ContinueOnError)
+	// Each subcommand declares only its own flags.
+	fs := flag.NewFlagSet("admin "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	name := fs.String("name", "owner", "name of the first user")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+	var name, recipient *string
+	switch cmd {
+	case "enroll":
+		name = fs.String("name", "owner", "name of the first user")
+	case "backup":
+		recipient = fs.String("recipient", "", "age recipient for the backup (default BECLIP_BACKUP_RECIPIENT)")
+	}
+	if err := fs.Parse(rest); err != nil {
 		return true, nil
 	}
+	wantArgs := map[string]int{"enroll": 0, "passkey list": 0, "passkey delete": 1, "sessions revoke": 0, "backup": 1}[cmd]
+	if fs.NArg() != wantArgs {
+		return true, nil
+	}
+
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		return false, err
@@ -191,12 +217,28 @@ func adminCmd(ctx context.Context, args []string, getenv func(string) string, st
 		return false, err
 	}
 	defer db.Close()
+	if cmd == "backup" {
+		r := *recipient
+		if r == "" {
+			r = cfg.BackupRecipient
+		}
+		return false, admin.Backup(ctx, db, cfg.DataDir, r, fs.Arg(0), stdout)
+	}
 	authSvc, err := auth.New(db.Auth(), clock.Real{}, auth.DefaultConfig(cfg.RPID, cfg.Origin))
 	if err != nil {
 		return false, err
 	}
-	link := func(token string) string { return server.EnrollLink(cfg.Origin, token) }
-	return false, admin.Enroll(ctx, authSvc, link, *name, stdout)
+	switch cmd {
+	case "enroll":
+		link := func(token string) string { return server.EnrollLink(cfg.Origin, token) }
+		return false, admin.Enroll(ctx, authSvc, link, *name, stdout)
+	case "passkey list":
+		return false, admin.PasskeyList(ctx, authSvc, stdout)
+	case "passkey delete":
+		return false, admin.PasskeyDelete(ctx, authSvc, fs.Arg(0), stdout)
+	default: // "sessions revoke"
+		return false, admin.SessionsRevoke(ctx, authSvc, stdout)
+	}
 }
 
 // shutdownTimeout is how long serve waits for requests to finish when it
