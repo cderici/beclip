@@ -86,11 +86,12 @@ GET    /healthz   /readyz
 ## Frontend
 
 - Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, delete and a sensitive toggle, plus there's a search box.
-- **Adding:** a paste anywhere on the page adds an item, drag-and-drop adds images and files, and a text box covers mobile.
+- **Adding:** a paste anywhere on the page adds an item (its text when the clipboard has text, otherwise its images and files), drag-and-drop adds images and files, and a text box covers mobile (images and files pasted into it are uploaded).
+- **Cards:** images show inline; files show their name and type with a **Download** button instead of **Copy**; links in text open in a new tab.
 - **Copy rules (iOS Safari is strict about user gestures):**
   - Text up to 64 KB is inlined in the list response, so `navigator.clipboard.writeText()` runs synchronously inside the click.
   - Larger text and images use `new ClipboardItem({type: fetchPromise})`. Safari accepts a promise here.
-  - Images are copied as `image/png`, the only image type that browsers write reliably. Other file kinds are downloaded, not copied.
+  - Images are copied as `image/png`, the only image type that browsers write reliably; other image types are converted in the browser first. Other file kinds are downloaded, not copied.
 - Live updates arrive over SSE, so every open tab sees new items instantly. The header shows whether the stream is live.
 - **Look:** dark only: deep navy panels with orange marks and cyan light; long items are clamped behind "Show more", sensitive items are blurred until tapped. The fonts (Inter, Geist, JetBrains Mono, under the SIL Open Font License) are served by BeClip itself.
 - A web app manifest with icons makes BeClip installable from the browser's menu (Chrome needs no service worker for that; its automatic install prompt does, and BeClip does nothing offline anyway). In M2 the manifest gains `share_target`, so Android can share text and images straight into BeClip.

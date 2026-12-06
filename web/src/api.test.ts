@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { File as NodeFile } from "node:buffer";
 import { afterEach, test } from "node:test";
 import * as api from "./api";
 
@@ -32,6 +33,18 @@ test("createItem sends text/plain", async () => {
   assert.equal(seen[0]!.init.method, "POST");
   assert.equal(seen[0]!.init.body, "héllo");
   assert.deepEqual(seen[0]!.init.headers, { "Content-Type": "text/plain; charset=utf-8" });
+});
+
+test("createFile sends the file as a multipart part named file", async () => {
+  const seen = serve(201, '{"id":"A"}');
+  await api.createFile(new NodeFile(["bytes"], "shot.png", { type: "image/png" }) as unknown as File);
+  const body = seen[0]!.init.body as FormData;
+  assert.equal(seen[0]!.init.method, "POST");
+  assert.deepEqual(seen[0]!.init.headers, {}, "the browser sets the multipart boundary");
+  const file = body.get("file") as unknown as NodeFile;
+  assert.equal(file.name, "shot.png");
+  assert.equal(file.type, "image/png");
+  assert.equal(await file.text(), "bytes");
 });
 
 test("errors carry the server's message and status", async () => {

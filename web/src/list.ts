@@ -12,6 +12,8 @@ export interface Item {
   expires_at: string | null;
   text?: string;
   preview?: string;
+  /** File name of an image or file. */
+  name?: string;
 }
 
 export type ItemEvent =

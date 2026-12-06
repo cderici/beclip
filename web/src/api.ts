@@ -53,6 +53,13 @@ export async function createItem(text: string): Promise<Item> {
   return (await call("POST", "/api/items", text, "text/plain; charset=utf-8")).json();
 }
 
+/** Uploads an image or file; the browser sets the multipart boundary. */
+export async function createFile(file: File): Promise<Item> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return (await call("POST", "/api/items", form)).json();
+}
+
 export async function patchItem(id: string, patch: { pinned?: boolean; sensitive?: boolean }): Promise<Item> {
   return (await call("PATCH", `/api/items/${encodeURIComponent(id)}`, JSON.stringify(patch), "application/json")).json();
 }

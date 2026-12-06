@@ -1,4 +1,4 @@
-// Human-readable times for the item cards.
+// Human-readable times and sizes for the item cards.
 
 /**
  * Returns how long ago iso was, rounded down: "just now", "N min ago",
@@ -33,4 +33,11 @@ export function expiresIn(expiresAt: string, nowMs: number): string {
   if (left <= 0) return "expired";
   if (left < 60_000) return `${Math.ceil(left / 1000)} s left`;
   return `${Math.ceil(left / 60_000)} min left`;
+}
+
+/** Returns a size for a card: "512 B", "12 KiB" or "3.4 MiB". */
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }

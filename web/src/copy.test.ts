@@ -13,6 +13,7 @@ class Recorder {
   calls: string[] = [];
   written: unknown[] = [];
   fetched: string[] = [];
+  converted: string[] = [];
   env(opts: { withClipboardItem: boolean; body?: string; status?: number }): ClipboardEnv {
     const self = this;
     class FakeClipboardItem {
@@ -35,6 +36,10 @@ class Recorder {
       fetch: (input) => {
         self.fetched.push(String(input));
         return Promise.resolve(new Response(opts.body ?? "", { status: opts.status ?? 200 }));
+      },
+      toPNG: async (image) => {
+        self.converted.push(await image.text());
+        return new Blob(["png:" + (await image.text())], { type: "image/png" });
       },
     };
   }
@@ -78,4 +83,44 @@ test("a failed fetch rejects the copy", async () => {
 
 test("the raw URL escapes the id", () => {
   assert.equal(rawURL("a/b"), "/api/items/a%2Fb/raw");
+});
+
+const image: Item = { ...base, kind: "image", mime: "image/png", name: "shot.png" };
+
+test("an image is written as image/png through ClipboardItem, started in the click", async () => {
+  const r = new Recorder();
+  void copyItem(image, r.env({ withClipboardItem: true, body: "PNGDATA" }));
+  assert.deepEqual(r.calls, ["write"], "write starts synchronously");
+  const items = r.written[0] as Array<{ data: Record<string, Promise<Blob>> }>;
+  assert.deepEqual(Object.keys(items[0]!.data), ["image/png"]);
+  const blob = await items[0]!.data["image/png"]!;
+  assert.equal(blob.type, "image/png");
+  assert.equal(await blob.text(), "PNGDATA", "a PNG passes through");
+  assert.deepEqual(r.converted, []);
+});
+
+test("other image types are converted to PNG", async () => {
+  const r = new Recorder();
+  void copyItem({ ...image, mime: "image/jpeg" }, r.env({ withClipboardItem: true, body: "JPEGDATA" }));
+  const items = r.written[0] as Array<{ data: Record<string, Promise<Blob>> }>;
+  const blob = await items[0]!.data["image/png"]!;
+  assert.equal(await blob.text(), "png:JPEGDATA");
+  assert.deepEqual(r.converted, ["JPEGDATA"]);
+});
+
+test("images can't be copied without ClipboardItem, and files never", async () => {
+  const r = new Recorder();
+  await assert.rejects(copyItem(image, r.env({ withClipboardItem: false })), /this browser can't copy images/);
+  await assert.rejects(
+    copyItem({ ...base, kind: "file", mime: "application/pdf", name: "a.pdf" }, r.env({ withClipboardItem: true })),
+    /files are downloaded, not copied/,
+  );
+  assert.deepEqual(r.calls, []);
+});
+
+test("a failed image fetch rejects the copy", async () => {
+  const r = new Recorder();
+  void copyItem(image, r.env({ withClipboardItem: true, status: 404 }));
+  const items = r.written[0] as Array<{ data: Record<string, Promise<Blob>> }>;
+  await assert.rejects(items[0]!.data["image/png"]!, /could not load the image \(404\)/);
 });

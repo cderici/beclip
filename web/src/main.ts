@@ -3,11 +3,12 @@
 
 import * as api from "./api";
 import { Controller } from "./controller";
-import { browserClipboardEnv, copyItem } from "./copy";
+import { browserClipboardEnv, copyItem, rawURL } from "./copy";
 import { openStream } from "./events";
 import type { Item } from "./list";
+import { linkify } from "./links";
 import { moves } from "./reconcile";
-import { expiresIn, relativeTime } from "./time";
+import { expiresIn, formatSize, relativeTime } from "./time";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -46,6 +47,7 @@ function errorText(e: unknown): string {
 const icons = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
 };
 
@@ -125,10 +127,12 @@ function place(list: HTMLElement, items: Item[]): void {
  * measured first and changed after, so the browser lays out once.
  */
 function updateMore(): void {
-  const all = [...rows.values()].map(({ li }) => ({
-    text: li.querySelector<HTMLElement>(".text")!,
-    more: li.querySelector<HTMLButtonElement>(".more")!,
-  }));
+  const all: { text: HTMLElement; more: HTMLButtonElement }[] = [];
+  for (const { li } of rows.values()) {
+    const text = li.querySelector<HTMLElement>(".text");
+    const more = li.querySelector<HTMLButtonElement>(".more");
+    if (text && more) all.push({ text, more });
+  }
   const overflows = all.map(({ text }) => text.classList.contains("clamp") && text.scrollHeight > text.clientHeight + 1);
   all.forEach(({ text, more }, i) => {
     more.hidden = !overflows[i] && text.classList.contains("clamp");
@@ -177,53 +181,129 @@ function renderItem(item: Item): HTMLLIElement {
     exp.dataset.expires = item.expires_at;
     meta.append(exp);
   }
-  if (item.text === undefined) meta.append(tag("size", `${Math.ceil(item.size / 1024)} KiB`));
+  if (item.kind !== "text" || item.text === undefined) meta.append(tag("size", formatSize(item.size)));
   const sensitive = button("icon labeled", "Sensitive: expires after a short time", icons.clock + "<span>Sensitive</span>", () => {
     api.patchItem(item.id, { sensitive: !item.sensitive }).catch((e) => toast(errorText(e)));
   }, item.sensitive);
   head.append(meta, sensitive);
 
-  const text = document.createElement("pre");
-  text.className = "text clamp";
-  text.textContent = item.text ?? (item.preview ?? "") + "…";
-  if (item.sensitive) {
-    // Blurred until revealed; afterwards it is plain text for screen readers.
-    text.setAttribute("role", "button");
-    text.tabIndex = 0;
-    text.setAttribute("aria-label", "Show sensitive text");
-    const reveal = () => {
-      if (text.classList.contains("shown")) return;
-      text.classList.add("shown");
-      text.removeAttribute("role");
-      text.removeAttribute("aria-label");
-      // Focus stays on the text (-1 keeps it focusable by script only).
-      text.tabIndex = -1;
-      updateMore();
-    };
-    text.addEventListener("click", reveal);
-    text.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        reveal();
-      }
+  // Body: the text with its links, the image, or the file's name and type.
+  let body: HTMLElement;
+  let more: HTMLButtonElement | null = null;
+  if (item.kind === "image") {
+    body = document.createElement("div");
+    body.className = "media";
+    const img = document.createElement("img");
+    img.src = rawURL(item.id);
+    img.alt = item.name ?? "";
+    img.title = item.name ?? "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    body.append(img);
+  } else if (item.kind === "file") {
+    body = document.createElement("div");
+    body.className = "file";
+    body.innerHTML = icons.file;
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = item.name ?? "";
+    name.title = item.name ?? "";
+    const type = document.createElement("span");
+    type.className = "type";
+    type.textContent = item.mime;
+    body.append(name, type);
+  } else {
+    body = document.createElement("pre");
+    body.className = "text clamp";
+    appendLinked(body, item.text ?? item.preview ?? "");
+    // The ellipsis of a cut preview is its own text, outside any link.
+    if (item.text === undefined) body.append(document.createTextNode("…"));
+    const text = body;
+    more = document.createElement("button");
+    more.type = "button";
+    more.className = "more";
+    more.textContent = "Show more";
+    more.hidden = true;
+    more.setAttribute("aria-expanded", "false");
+    const toggle = more;
+    more.addEventListener("click", () => {
+      const clamped = text.classList.toggle("clamp");
+      toggle.textContent = clamped ? "Show more" : "Show less";
+      toggle.setAttribute("aria-expanded", String(!clamped));
     });
   }
+  if (item.sensitive) hideUntilRevealed(body);
 
-  const more = document.createElement("button");
-  more.type = "button";
-  more.className = "more";
-  more.textContent = "Show more";
-  more.hidden = true;
-  more.setAttribute("aria-expanded", "false");
-  more.addEventListener("click", () => {
-    const clamped = text.classList.toggle("clamp");
-    more.textContent = clamped ? "Show more" : "Show less";
-    more.setAttribute("aria-expanded", String(!clamped));
-  });
-
-  // Bottom row: Pin and Delete on the left, Copy on the right.
+  // Bottom row: Pin and Delete on the left, Copy (Download for files) on the right.
   const actions = document.createElement("div");
   actions.className = "actions";
+  const spacer = document.createElement("span");
+  spacer.className = "spacer";
+  actions.append(
+    button("icon", item.pinned ? "Unpin" : "Pin", icons.pin, () => {
+      api.patchItem(item.id, { pinned: !item.pinned }).catch((e) => toast(errorText(e)));
+    }, item.pinned),
+    button("icon danger", "Delete", icons.trash, () => {
+      api.deleteItem(item.id).catch((e) => toast(errorText(e)));
+    }),
+    spacer,
+    item.kind === "file" ? downloadLink(item) : copyButton(item),
+  );
+
+  li.append(head, body);
+  if (more) li.append(more);
+  li.append(actions);
+  return li;
+}
+
+/** Fills el with text, making its http(s) links clickable (no innerHTML). */
+function appendLinked(el: HTMLElement, text: string): void {
+  for (const seg of linkify(text)) {
+    if (seg.href === undefined) {
+      el.append(document.createTextNode(seg.text));
+      continue;
+    }
+    const a = document.createElement("a");
+    a.href = seg.href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = seg.text;
+    el.append(a);
+  }
+}
+
+/**
+ * Blurs a sensitive item's body until it is clicked, or focused and
+ * Enter or Space is pressed. Its links can't be used until then.
+ * Afterwards it is plain content for screen readers.
+ */
+function hideUntilRevealed(body: HTMLElement): void {
+  body.classList.add("reveal");
+  body.setAttribute("role", "button");
+  body.tabIndex = 0;
+  body.setAttribute("aria-label", "Show sensitive item");
+  const links = [...body.querySelectorAll("a")];
+  for (const a of links) a.tabIndex = -1;
+  const reveal = () => {
+    if (body.classList.contains("shown")) return;
+    body.classList.add("shown");
+    body.removeAttribute("role");
+    body.removeAttribute("aria-label");
+    // Focus stays on the body (-1 keeps it focusable by script only).
+    body.tabIndex = -1;
+    for (const a of links) a.removeAttribute("tabindex");
+    updateMore();
+  };
+  body.addEventListener("click", reveal);
+  body.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      reveal();
+    }
+  });
+}
+
+function copyButton(item: Item): HTMLButtonElement {
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "primary";
@@ -246,27 +326,39 @@ function renderItem(item: Item): HTMLLIElement {
       (e) => toast("Copy failed: " + errorText(e)),
     );
   });
-  const spacer = document.createElement("span");
-  spacer.className = "spacer";
-  actions.append(
-    button("icon", item.pinned ? "Unpin" : "Pin", icons.pin, () => {
-      api.patchItem(item.id, { pinned: !item.pinned }).catch((e) => toast(errorText(e)));
-    }, item.pinned),
-    button("icon danger", "Delete", icons.trash, () => {
-      api.deleteItem(item.id).catch((e) => toast(errorText(e)));
-    }),
-    spacer,
-    copy,
-  );
+  return copy;
+}
 
-  li.append(head, text, more, actions);
-  return li;
+function downloadLink(item: Item): HTMLAnchorElement {
+  const a = document.createElement("a");
+  a.className = "button primary";
+  a.href = rawURL(item.id);
+  a.download = item.name ?? "";
+  a.textContent = "Download";
+  return a;
 }
 
 /** True while the sentinel is visible on screen: the list wants more. */
 function sentinelOnScreen(): boolean {
   const sentinel = $("sentinel");
   return !sentinel.hidden && sentinel.getBoundingClientRect().top < window.innerHeight;
+}
+
+async function upload(file: File): Promise<void> {
+  if (file.size > 1024 * 1024) toast(`Uploading ${file.name}…`);
+  try {
+    await api.createFile(file);
+  } catch (e) {
+    toast(errorText(e));
+  }
+}
+
+/**
+ * Uploads files one at a time, in order: their cards keep the order they
+ * were dropped in, and one file at a time is in memory on the server.
+ */
+async function uploadAll(files: File[]): Promise<void> {
+  for (const f of files) await upload(f);
 }
 
 async function add(text: string): Promise<void> {
@@ -348,18 +440,56 @@ function wire(): void {
     }, 250);
   });
 
-  // A paste anywhere adds an item, except inside the text fields.
+  // A paste anywhere adds an item, except inside the text fields. Text
+  // wins when the clipboard has both (office apps put a picture of the
+  // cells next to their text); otherwise its files are uploaded.
   document.addEventListener("paste", (e) => {
     if (views.main.hidden) return;
     const target = e.target as HTMLElement | null;
-    if (target && (target.id === "search" || target.id === "add-text" || target.id === "enroll-label")) return;
     const text = e.clipboardData?.getData("text/plain") ?? "";
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (target && (target.id === "search" || target.id === "enroll-label")) return;
+    if (target && target.id === "add-text") {
+      // On a phone the text box is the only place to paste: files with no
+      // text are uploaded, text goes into the box as usual.
+      if (text === "" && files.length > 0) {
+        e.preventDefault();
+        void uploadAll(files);
+      }
+      return;
+    }
     if (text !== "") {
       e.preventDefault();
       void add(text);
-    } else if ((e.clipboardData?.files.length ?? 0) > 0) {
-      toast("Images and files arrive in a later version");
+    } else if (files.length > 0) {
+      e.preventDefault();
+      void uploadAll(files);
     }
+  });
+
+  // Dropping files anywhere uploads them. The depth counter keeps the
+  // overlay steady while the pointer crosses child elements.
+  let dragDepth = 0;
+  const carriesFiles = (e: DragEvent) => !views.main.hidden && (e.dataTransfer?.types.includes("Files") ?? false);
+  document.addEventListener("dragenter", (e) => {
+    if (!carriesFiles(e)) return;
+    dragDepth++;
+    $("drop").hidden = false;
+  });
+  document.addEventListener("dragleave", (e) => {
+    if (!carriesFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $("drop").hidden = true;
+  });
+  document.addEventListener("dragover", (e) => {
+    if (carriesFiles(e)) e.preventDefault();
+  });
+  document.addEventListener("drop", (e) => {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    $("drop").hidden = true;
+    void uploadAll([...e.dataTransfer!.files]);
   });
 
   $("menu-button").addEventListener("click", (e) => {

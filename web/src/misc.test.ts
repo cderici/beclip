@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseEvent } from "./events";
-import { expiresIn, relativeTime } from "./time";
+import { expiresIn, formatSize, relativeTime } from "./time";
 import { assertionJSON, attestationJSON, b64urlToBuffer, bufferToB64url, creationOptions, requestOptions } from "./webauthn";
 
 test("base64url round trip, including padding lengths and URL characters", () => {
@@ -129,4 +129,14 @@ test("on a 25-hour day, 24 h ago can still be today", () => {
     if (tz === undefined) delete process.env.TZ;
     else process.env.TZ = tz;
   }
+});
+
+test("sizes for cards", () => {
+  assert.equal(formatSize(0), "0 B");
+  assert.equal(formatSize(1023), "1023 B");
+  assert.equal(formatSize(1024), "1 KiB");
+  assert.equal(formatSize(1025), "2 KiB");
+  assert.equal(formatSize(1024 * 1024 - 1), "1024 KiB");
+  assert.equal(formatSize(1024 * 1024), "1.0 MiB");
+  assert.equal(formatSize(20 * 1024 * 1024), "20.0 MiB");
 });

@@ -23,7 +23,7 @@ async function clipboardText(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete and sign in again", async ({ browser }) => {
+test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, sign in again, images, files and links", async ({ browser }) => {
   expect(enrollLink, "ENROLL_LINK must be set").toContain("/enroll#t=");
   const context = await browser.newContext();
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -143,4 +143,152 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(first.locator("#view-main")).toBeVisible();
   await expect(first.locator("#items .item")).toHaveCount(1);
   await expect(first.locator("#items .item .meta")).toContainText("KiB");
+
+  // Images, files and links, watched live from another tab.
+  const other = await context.newPage();
+  await other.goto("/");
+  await expect(other.locator("#items .item")).toHaveCount(1);
+
+  // A pasted screenshot shows on both tabs and copies as an image.
+  await first.evaluate(async () => {
+    const canvas = new OffscreenCanvas(3, 2);
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#ff7a33";
+    ctx.fillRect(0, 0, 3, 2);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], "shot.png", { type: "image/png" }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+  });
+  const imageCard = other.locator("#items .item:has(.media)");
+  await expect(imageCard.locator("img")).toHaveAttribute("alt", "shot.png");
+  await expect.poll(() => imageCard.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(3);
+  await imageCard.getByRole("button", { name: "Copy" }).click();
+  await expect(imageCard.locator(".actions .primary")).toHaveText("Copied ✓");
+  await expect.poll(() => other.evaluate(async () => (await navigator.clipboard.read())[0]?.types.join(","))).toBe("image/png");
+
+  // A dropped file shows as a download under its own name.
+  await first.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["hello file\n"], 'notes "v2".txt', { type: "text/plain" }));
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      document.body.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }
+  });
+  await expect(first.locator("#drop")).toBeHidden();
+  const fileCard = other.locator("#items .item:has(.file)");
+  await expect(fileCard.locator(".name")).toHaveText('notes "v2".txt');
+  const download = fileCard.getByRole("link", { name: "Download" });
+  await expect(download).toHaveAttribute("download", 'notes "v2".txt');
+  const fetched = await other.evaluate(async (href) => {
+    const res = await fetch(href!);
+    return [res.headers.get("content-disposition"), await res.text()];
+  }, await download.getAttribute("href"));
+  expect(fetched).toEqual(['attachment; filename="notes \\"v2\\".txt"', "hello file\n"]);
+
+  // Search finds the file by its name.
+  await other.getByLabel("Search").fill("notes");
+  await expect(other.locator("#items .item")).toHaveCount(1);
+  await expect(other.locator("#items .item .file .name")).toHaveText('notes "v2".txt');
+  await other.getByLabel("Search").fill("");
+  await expect(other.locator("#items .item")).toHaveCount(3);
+
+  // Links in text open in a new tab; trailing punctuation stays outside.
+  await first.getByLabel("New item").fill("docs at https://example.com/beclip. done");
+  await first.getByRole("button", { name: "Add", exact: true }).click();
+  const link = other.locator("#items .item .text a");
+  await expect(link).toHaveAttribute("href", "https://example.com/beclip");
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveText("https://example.com/beclip");
+
+  // In a sensitive item the link can't be used until the item is revealed.
+  await first.locator("#items .item", { hasText: "docs at" }).getByRole("button", { name: /^Sensitive/ }).click();
+  const secretLink = other.locator("#items .item.sensitive .text a");
+  await expect(secretLink).toHaveAttribute("tabindex", "-1");
+  let opened = 0;
+  context.on("page", () => opened++);
+  // The link takes no pointer events while blurred; a click at its spot
+  // lands on the blurred text, as a real tap would.
+  await secretLink.click({ force: true });
+  await expect(other.locator("#items .item.sensitive .text")).toHaveClass(/shown/);
+  await expect(secretLink).not.toHaveAttribute("tabindex", /.*/);
+  expect(opened, "the first click reveals instead of opening the link").toBe(0);
+
+  // A JPEG is copied as a PNG of the same size.
+  await first.evaluate(async () => {
+    const canvas = new OffscreenCanvas(4, 3);
+    canvas.getContext("2d")!.fillRect(0, 0, 4, 3);
+    const blob = await canvas.convertToBlob({ type: "image/jpeg" });
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], "photo.jpg", { type: "image/jpeg" }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+  });
+  const jpegCard = other.locator("#items .item:has(img[alt='photo.jpg'])");
+  await jpegCard.getByRole("button", { name: "Copy" }).click();
+  await expect(jpegCard.locator(".actions .primary")).toHaveText("Copied ✓");
+  const copied = await other.evaluate(async () => {
+    const [entry] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await entry!.getType("image/png"));
+    return [entry!.types.join(","), bitmap.width, bitmap.height];
+  });
+  expect(copied).toEqual(["image/png", 4, 3]);
+
+  // On a phone the text box is the only place to paste: a file pasted there
+  // is uploaded and the box stays empty.
+  const kept = await first.evaluate(() => {
+    const box = document.getElementById("add-text") as HTMLTextAreaElement;
+    const dt = new DataTransfer();
+    dt.items.add(new File(["from the phone"], "phone.txt", { type: "text/plain" }));
+    const notCancelled = box.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    return [notCancelled, box.value];
+  });
+  expect(kept).toEqual([false, ""]);
+  await expect(other.locator("#items .item .file .name", { hasText: "phone.txt" })).toBeVisible();
+
+  // The drop overlay shows while a file is dragged over the page, also
+  // across child elements, and a refused upload says why.
+  const dragOverlay = (types: string[]) =>
+    first.evaluate((types) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([""], "empty.txt", { type: "text/plain" }));
+      for (const type of types) {
+        document.body.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }
+    }, types);
+  await dragOverlay(["dragenter", "dragenter"]);
+  await expect(first.locator("#drop")).toBeVisible();
+  await dragOverlay(["dragleave"]);
+  await expect(first.locator("#drop")).toBeVisible();
+  await dragOverlay(["dragleave"]);
+  await expect(first.locator("#drop")).toBeHidden();
+  await dragOverlay(["dragenter", "drop"]);
+  await expect(first.locator("#toast")).toHaveText("the item is empty");
+
+  // At phone width a file with a long name and type fits on screen.
+  await other.setViewportSize({ width: 360, height: 740 });
+  await first.evaluate(() => {
+    const dt = new DataTransfer();
+    const type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    dt.items.add(new File(["docx"], "a-really-long-file-name-for-the-quarterly-report-final-v2.docx", { type }));
+    document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  const docx = other.locator("#items .item:has(.file .name:text-matches('quarterly'))");
+  await expect(docx).toBeVisible();
+  expect(await other.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  const box = await docx.getByRole("link", { name: "Download" }).boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+
+  // Several dropped files upload one after another, so the newest-first
+  // list follows the drop order: the second file lands above the first,
+  // even when the first is much bigger.
+  await first.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["a".repeat(2 << 20)], "first-big.bin", { type: "application/octet-stream" }));
+    dt.items.add(new File(["b"], "second-small.txt", { type: "text/plain" }));
+    document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(other.locator("#items .file .name", { hasText: "first-big.bin" })).toBeVisible();
+  await expect(other.locator("#items .file .name", { hasText: "second-small.txt" })).toBeVisible();
+  const order = await other.locator("#items .file .name").allTextContents();
+  expect(order.indexOf("second-small.txt")).toBeLessThan(order.indexOf("first-big.bin"));
 });
