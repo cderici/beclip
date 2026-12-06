@@ -46,7 +46,7 @@ type env struct {
 }
 
 func defaultConfig() items.Config {
-	return items.Config{RetentionItems: 500, RetentionDays: 30, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20}
+	return items.Config{RetentionItems: 500, RetentionDays: 30, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20, MaxFileBytes: 1 << 20}
 }
 
 func newEnv(t testing.TB, cfg items.Config) *env {

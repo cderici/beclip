@@ -29,6 +29,7 @@ type Config struct {
 	RetentionDays   int
 	SensitiveTTL    time.Duration
 	MaxTextBytes    int64
+	MaxFileBytes    int64
 	BackupRecipient string
 }
 
@@ -86,6 +87,13 @@ func Load(getenv func(string) string) (Config, error) {
 	} else {
 		c.MaxTextBytes = int64(n)
 	}
+	if n, err := positiveInt(get("BECLIP_MAX_FILE_BYTES", "20971520")); err != nil {
+		fail("BECLIP_MAX_FILE_BYTES", err)
+	} else if n > maxFileBytes {
+		fail("BECLIP_MAX_FILE_BYTES", fmt.Errorf("must be at most %d", maxFileBytes))
+	} else {
+		c.MaxFileBytes = int64(n)
+	}
 	c.BackupRecipient = getenv("BECLIP_BACKUP_RECIPIENT")
 
 	if len(errs) > 0 {
@@ -93,6 +101,10 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	return c, nil
 }
+
+// maxFileBytes caps BECLIP_MAX_FILE_BYTES well below SQLite's limit of
+// 1,000,000,000 bytes per value (a sealed file is a few bytes larger).
+const maxFileBytes = 256 << 20
 
 // parsePublicURL returns the origin and the WebAuthn RP ID of s.
 // Passkeys need a domain name as host, so IP literals are rejected; http

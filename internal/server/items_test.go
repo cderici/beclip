@@ -55,7 +55,8 @@ func TestCreateListAndRawOverHTTP(t *testing.T) {
 	}
 	raw := c.do("GET", "/api/items/"+bumped.ID+"/raw", "", "")
 	if raw.code != 200 || raw.body != text || raw.header.Get("Content-Type") != "text/plain; charset=utf-8" ||
-		raw.header.Get("Cache-Control") != "no-store" || raw.header.Get("X-Content-Type-Options") != "nosniff" {
+		raw.header.Get("Cache-Control") != "private, max-age=31536000, immutable" || raw.header.Get("X-Content-Type-Options") != "nosniff" ||
+		raw.header.Get("Content-Disposition") != "" {
 		t.Fatalf("raw: %d %q %v", raw.code, raw.body, raw.header)
 	}
 	if res := c.do("GET", "/api/items/"+got.ID+"/raw", "", ""); res.code != 404 {
@@ -91,9 +92,9 @@ func TestCreateErrors(t *testing.T) {
 		{"empty", "text/plain", "", 400, "the item is empty"},
 		{"invalid UTF-8", "text/plain", "\xff\xfe", 400, "the item is not valid UTF-8 text"},
 		{"too large", "text/plain", "12345678901", 413, "the item is too large"},
-		{"wrong type", "application/json", `"x"`, 415, "send the item as text/plain; charset=utf-8"},
-		{"no type", "", "x", 415, "send the item as text/plain; charset=utf-8"},
-		{"other charset", "text/plain; charset=latin1", "x", 415, "send the item as text/plain; charset=utf-8"},
+		{"wrong type", "application/json", `"x"`, 415, "send the item as text/plain; charset=utf-8, or a file as multipart/form-data"},
+		{"no type", "", "x", 415, "send the item as text/plain; charset=utf-8, or a file as multipart/form-data"},
+		{"other charset", "text/plain; charset=latin1", "x", 415, "send the item as text/plain; charset=utf-8, or a file as multipart/form-data"},
 	}
 	for _, tc := range cases {
 		res := c.do("POST", "/api/items", tc.ctype, tc.body)

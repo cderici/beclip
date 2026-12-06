@@ -113,7 +113,7 @@ func newAppWith(t *testing.T, o appOptions) *app {
 		t.Fatal(err)
 	}
 	hub := events.New()
-	icfg := items.Config{RetentionItems: 500, RetentionDays: 30, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20}
+	icfg := items.Config{RetentionItems: 500, RetentionDays: 30, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20, MaxFileBytes: 1 << 20}
 	if o.items != nil {
 		o.items(&icfg)
 	}

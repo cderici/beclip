@@ -4,8 +4,10 @@
 package items
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"mime"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,9 +18,14 @@ import (
 
 // Kinds and the MIME type of text items.
 const (
-	KindText = "text"
-	TextMIME = "text/plain; charset=utf-8"
+	KindText  = "text"
+	KindImage = "image"
+	KindFile  = "file"
+	TextMIME  = "text/plain; charset=utf-8"
 )
+
+// imageTypes are the image types the page shows inline (see sniffImage).
+var imageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
 
 // InlineMax is the largest text that a View carries in full. Larger text
 // carries a Preview of at most PreviewMax bytes.
@@ -56,6 +63,8 @@ type Record struct {
 	Pinned    bool
 	Sensitive bool
 	ExpiresAt time.Time // zero: never
+	// Name is the sealed file name of an image or file, nil for text.
+	Name []byte
 }
 
 // Ref names one item of one user.
@@ -76,6 +85,8 @@ type Repo interface {
 	// cursor, in list order, until fn returns false or an error.
 	Scan(ctx context.Context, userID int64, after *Cursor, now time.Time, fn func(Record) (bool, error)) error
 	Get(ctx context.Context, userID int64, id string, now time.Time) (Record, error)
+	// FileContent returns the sealed bytes of a live image or file.
+	FileContent(ctx context.Context, userID int64, id string, now time.Time) ([]byte, error)
 	// MaxID returns the greatest item ID of any user, or "".
 	MaxID(ctx context.Context) (string, error)
 }
@@ -84,9 +95,11 @@ type Repo interface {
 type TxRepo interface {
 	// FindByMAC finds the item of userID with this MAC, expired or not.
 	FindByMAC(userID int64, mac []byte) (Record, bool, error)
-	Insert(r Record) error
-	// Rekey replaces the item oldID with r (new ID, time, seal and expiry).
-	Rekey(oldID string, r Record) error
+	// Insert adds r; file is the sealed bytes of an image or file, nil for text.
+	Insert(r Record, file []byte) error
+	// Rekey replaces the item oldID with r (new ID, time, seal, expiry,
+	// name and MIME); file replaces the sealed bytes of an image or file.
+	Rekey(oldID string, r Record, file []byte) error
 	Get(userID int64, id string, now time.Time) (Record, error)
 	SetFlags(userID int64, id string, pinned, sensitive bool, expiresAt time.Time) error
 	Delete(userID int64, id string, now time.Time) (bool, error)
@@ -125,8 +138,9 @@ type Event struct {
 	IDs  []string
 }
 
-// View is what callers see of an item. Text holds the whole content when
-// Size <= InlineMax; otherwise Preview holds its first bytes.
+// View is what callers see of an item. For text, Text holds the whole
+// content when Size <= InlineMax; otherwise Preview holds its first bytes.
+// Images and files carry Name and neither.
 type View struct {
 	ID        string
 	Kind      string
@@ -138,7 +152,8 @@ type View struct {
 	ExpiresAt time.Time
 	Text      string
 	Preview   string
-	Inline    bool // Text is set
+	Inline    bool   // Text is set
+	Name      string // file name of an image or file
 }
 
 // Config holds the retention and size rules.
@@ -147,6 +162,7 @@ type Config struct {
 	RetentionDays  int
 	SensitiveTTL   time.Duration
 	MaxTextBytes   int64
+	MaxFileBytes   int64
 }
 
 // Service applies the rules. Every write goes through one mutex that is
@@ -187,6 +203,11 @@ func aad(id string, userID int64) []byte {
 	return []byte(id + "|" + strconv.FormatInt(userID, 10))
 }
 
+// nameAAD binds a sealed file name to its item, apart from its content.
+func nameAAD(id string, userID int64) []byte {
+	return append(aad(id, userID), "|name"...)
+}
+
 func (s *Service) mac(kind string, content []byte) []byte {
 	msg := make([]byte, 0, len(kind)+1+len(content))
 	msg = append(msg, kind...)
@@ -209,7 +230,86 @@ func (s *Service) Create(ctx context.Context, userID int64, source string, conte
 	case !utf8.Valid(content):
 		return View{}, false, ErrInvalidUTF8
 	}
-	mac := s.mac(KindText, content)
+	return s.add(ctx, userID, source, KindText, TextMIME, "", content)
+}
+
+// File is an uploaded image or file.
+type File struct {
+	Name    string // as the browser sent it
+	MIME    string // declared media type
+	Content []byte
+}
+
+// MaxFileBytes is the largest image or file CreateFile accepts.
+func (s *Service) MaxFileBytes() int64 { return s.cfg.MaxFileBytes }
+
+// CreateFile adds an image or a file. It is an image when the declared
+// type is one the page shows inline and the bytes confirm it; otherwise a
+// file. The same bytes again bump the existing item, which takes the new
+// name and type.
+func (s *Service) CreateFile(ctx context.Context, userID int64, source string, f File) (v View, bumped bool, err error) {
+	switch {
+	case len(f.Content) == 0:
+		return View{}, false, ErrEmpty
+	case int64(len(f.Content)) > s.cfg.MaxFileBytes:
+		return View{}, false, ErrTooLarge
+	}
+	kind, mt := classify(f.MIME, f.Content)
+	return s.add(ctx, userID, source, kind, mt, cleanName(f.Name), f.Content)
+}
+
+// classify returns the kind and the bare media type of an upload.
+func classify(declared string, content []byte) (kind, mediaType string) {
+	mt, _, err := mime.ParseMediaType(declared)
+	if err != nil || !strings.Contains(mt, "/") || strings.Contains(mt, "*") {
+		mt = "application/octet-stream"
+	}
+	if imageTypes[mt] && sniffImage(content) == mt {
+		return KindImage, mt
+	}
+	return KindFile, mt
+}
+
+// sniffImage returns the image type that content starts like, or "".
+func sniffImage(content []byte) string {
+	switch {
+	case bytes.HasPrefix(content, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case bytes.HasPrefix(content, []byte("\xff\xd8\xff")):
+		return "image/jpeg"
+	case bytes.HasPrefix(content, []byte("GIF87a")), bytes.HasPrefix(content, []byte("GIF89a")):
+		return "image/gif"
+	case len(content) >= 12 && bytes.Equal(content[:4], []byte("RIFF")) && bytes.Equal(content[8:12], []byte("WEBP")):
+		return "image/webp"
+	}
+	return ""
+}
+
+// cleanName keeps the last path element of a file name, without control
+// characters, at most 255 bytes; an empty result is "file".
+func cleanName(name string) string {
+	name = strings.ToValidUTF8(name, "")
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(string(truncateRunes([]byte(strings.TrimSpace(name)), 255)))
+	if name == "" {
+		return "file"
+	}
+	return name
+}
+
+// add stores content as a new item, or bumps the user's item with the same
+// content: it gets a new ID and time, the new name and type, and a fresh
+// seal. name is empty for text.
+func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType, name string, content []byte) (v View, bumped bool, err error) {
+	mac := s.mac(kind, content)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,27 +325,35 @@ func (s *Service) Create(ctx context.Context, userID int64, source string, conte
 		var rec Record
 		if found {
 			rec = old
-			rec.ID, rec.CreatedAt = id, created
+			rec.ID, rec.CreatedAt, rec.MIME = id, created, mediaType
 			if rec.Sensitive {
 				rec.ExpiresAt = now.Add(s.cfg.SensitiveTTL)
 			}
+		} else {
+			rec = Record{
+				ID: id, UserID: userID, Kind: kind, MIME: mediaType,
+				Size: int64(len(content)), MAC: mac, Source: source, CreatedAt: created,
+			}
+		}
+		var file []byte
+		if kind == KindText {
 			rec.Sealed = s.seal.Seal(content, aad(rec.ID, userID))
-			if err := tx.Rekey(old.ID, rec); err != nil {
+			v = textView(rec, content)
+		} else {
+			rec.Sealed = []byte{}
+			rec.Name = s.seal.Seal([]byte(name), nameAAD(rec.ID, userID))
+			file = s.seal.Seal(content, aad(rec.ID, userID))
+			v = fileView(rec, name)
+		}
+		if found {
+			if err := tx.Rekey(old.ID, rec, file); err != nil {
 				return err
 			}
 			mine = append(mine, Event{Type: EventDeleted, IDs: []string{old.ID}})
-		} else {
-			rec = Record{
-				ID: id, UserID: userID, Kind: KindText, MIME: TextMIME,
-				Size: int64(len(content)), MAC: mac, Source: source, CreatedAt: created,
-			}
-			rec.Sealed = s.seal.Seal(content, aad(rec.ID, userID))
-			if err := tx.Insert(rec); err != nil {
-				return err
-			}
+		} else if err := tx.Insert(rec, file); err != nil {
+			return err
 		}
 		bumped = found
-		v = viewOf(rec, content)
 		mine = append(mine, Event{Type: EventCreated, Item: v})
 		out, err = s.sweepTx(tx, now)
 		if err != nil {
@@ -428,9 +536,10 @@ func (s *Service) List(ctx context.Context, userID int64, after *Cursor, limit i
 }
 
 // Search returns up to limit live items that sort after the cursor and
-// whose text contains q under Unicode simple case folding, in list order,
-// and the cursor for the next page (nil when there is none). Contents are
-// encrypted, so each candidate is opened and matched in memory.
+// whose text (for images and files: name) contains q under Unicode simple
+// case folding, in list order, and the cursor for the next page (nil when
+// there is none). Contents are encrypted, so each candidate is opened and
+// matched in memory.
 func (s *Service) Search(ctx context.Context, userID int64, q string, after *Cursor, limit int) ([]View, *Cursor, error) {
 	if limit < 1 {
 		return nil, nil, ErrBadLimit
@@ -451,7 +560,7 @@ func (s *Service) Search(ctx context.Context, userID int64, q string, after *Cur
 			next = cursorOf(last)
 			return false, nil
 		}
-		views = append(views, viewOf(r, content))
+		views = append(views, s.viewWith(r, content))
 		last = r
 		return true, nil
 	})
@@ -463,27 +572,56 @@ func (s *Service) Search(ctx context.Context, userID int64, q string, after *Cur
 
 // Raw returns the exact content of a live item.
 func (s *Service) Raw(ctx context.Context, userID int64, id string) (View, []byte, error) {
-	r, err := s.repo.Get(ctx, userID, id, s.now())
+	now := s.now()
+	r, err := s.repo.Get(ctx, userID, id, now)
 	if err != nil {
 		return View{}, nil, err
 	}
-	content, err := s.open(r)
+	if r.Kind == KindText {
+		content, err := s.seal.Open(r.Sealed, aad(r.ID, r.UserID))
+		if err != nil {
+			return View{}, nil, err
+		}
+		return textView(r, content), content, nil
+	}
+	v, err := s.view(r)
 	if err != nil {
 		return View{}, nil, err
 	}
-	return viewOf(r, content), content, nil
+	sealed, err := s.repo.FileContent(ctx, userID, id, now)
+	if err != nil {
+		return View{}, nil, err
+	}
+	content, err := s.seal.Open(sealed, aad(r.ID, r.UserID))
+	if err != nil {
+		return View{}, nil, err
+	}
+	return v, content, nil
 }
 
+// open returns what search matches: a text item's content, or the name of
+// an image or file. It never reads file bytes.
 func (s *Service) open(r Record) ([]byte, error) {
-	return s.seal.Open(r.Sealed, aad(r.ID, r.UserID))
+	if r.Kind == KindText {
+		return s.seal.Open(r.Sealed, aad(r.ID, r.UserID))
+	}
+	return s.seal.Open(r.Name, nameAAD(r.ID, r.UserID))
 }
 
 func (s *Service) view(r Record) (View, error) {
-	content, err := s.open(r)
+	b, err := s.open(r)
 	if err != nil {
 		return View{}, err
 	}
-	return viewOf(r, content), nil
+	return s.viewWith(r, b), nil
+}
+
+// viewWith builds the view from what open returned.
+func (s *Service) viewWith(r Record, opened []byte) View {
+	if r.Kind == KindText {
+		return textView(r, opened)
+	}
+	return fileView(r, string(opened))
 }
 
 func (s *Service) publish(userID int64, evs []Event) {
@@ -492,11 +630,22 @@ func (s *Service) publish(userID int64, evs []Event) {
 	}
 }
 
-func viewOf(r Record, content []byte) View {
-	v := View{
+func baseView(r Record) View {
+	return View{
 		ID: r.ID, Kind: r.Kind, MIME: r.MIME, Size: r.Size, CreatedAt: r.CreatedAt,
 		Pinned: r.Pinned, Sensitive: r.Sensitive, ExpiresAt: r.ExpiresAt,
 	}
+}
+
+// fileView is the view of an image or file: its name, no text.
+func fileView(r Record, name string) View {
+	v := baseView(r)
+	v.Name = name
+	return v
+}
+
+func textView(r Record, content []byte) View {
+	v := baseView(r)
 	if len(content) <= InlineMax {
 		v.Text, v.Inline = string(content), true
 	} else {

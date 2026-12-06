@@ -15,7 +15,7 @@ import (
 )
 
 // model is the simplest statement of the item rules: a slice, newest
-// first, keyed by content (dedup makes content unique per user).
+// first, keyed by kind and content (dedup makes them unique per user).
 type model struct {
 	cfg         items.Config
 	list        []mItem
@@ -23,6 +23,8 @@ type model struct {
 }
 
 type mItem struct {
+	key       string // the content; files get a "\x00" prefix
+	name      string // file name; "" for text
 	text      string
 	created   time.Time
 	pinned    bool
@@ -40,19 +42,31 @@ func (m *model) live(now time.Time) []mItem {
 	return out
 }
 
-func (m *model) index(text string) int {
-	return slices.IndexFunc(m.list, func(it mItem) bool { return it.text == text })
+func (m *model) index(key string) int {
+	return slices.IndexFunc(m.list, func(it mItem) bool { return it.key == key })
 }
 
 func (m *model) create(text string, now time.Time) {
+	m.add(mItem{key: text, text: text}, now)
+}
+
+func (m *model) createFile(content, name string, now time.Time) {
+	m.add(mItem{key: "\x00" + content, name: name}, now)
+}
+
+// add puts it on top; an item with the same key moves up instead, taking
+// the new name.
+func (m *model) add(it mItem, now time.Time) {
 	created := now
 	if created.Before(m.lastCreated) {
 		created = m.lastCreated
 	}
 	m.lastCreated = created
-	it := mItem{text: text, created: created}
-	if i := m.index(text); i >= 0 {
+	it.created = created
+	if i := m.index(it.key); i >= 0 {
+		name := it.name
 		it = m.list[i]
+		it.name = name
 		it.created = created
 		if it.sensitive {
 			it.expires = now.Add(m.cfg.SensitiveTTL)
@@ -103,10 +117,19 @@ func (m *model) ordered(now time.Time) []mItem {
 	return out
 }
 
+// label is what the list shows of an item: the text, or "file:" and the
+// file name.
+func (it mItem) label() string {
+	if it.name != "" {
+		return "file:" + it.name
+	}
+	return it.text
+}
+
 func (m *model) visible(now time.Time) []string {
 	var out []string
 	for _, it := range m.ordered(now) {
-		out = append(out, describe(it.text, it.pinned, it.sensitive, it.expires))
+		out = append(out, describe(it.label(), it.pinned, it.sensitive, it.expires))
 	}
 	return out
 }
@@ -114,7 +137,11 @@ func (m *model) visible(now time.Time) []string {
 func describeViews(vs []items.View) []string {
 	var out []string
 	for _, v := range vs {
-		out = append(out, describe(v.Text, v.Pinned, v.Sensitive, v.ExpiresAt))
+		label := v.Text
+		if v.Kind != items.KindText {
+			label = "file:" + v.Name
+		}
+		out = append(out, describe(label, v.Pinned, v.Sensitive, v.ExpiresAt))
 	}
 	return out
 }
@@ -126,7 +153,7 @@ func describeViews(vs []items.View) []string {
 // random search checks Search against a plain filter.
 func TestServiceMatchesModel(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		cfg := items.Config{RetentionItems: 2, RetentionDays: 1, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20}
+		cfg := items.Config{RetentionItems: 2, RetentionDays: 1, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20, MaxFileBytes: 1 << 20}
 		dir, err := os.MkdirTemp("", "beclip-model-")
 		if err != nil {
 			rt.Fatal(err)
@@ -137,13 +164,11 @@ func TestServiceMatchesModel(t *testing.T) {
 		ctx := context.Background()
 		texts := []string{"a", "b", "c", "Ab", "d", "e"}
 
-		idOf := func(text string) string {
-			for _, v := range e.all(rt, e.user, 1000) {
-				if v.Text == text {
-					return v.ID
-				}
-			}
-			return ""
+		// idOf finds an item's ID by its place in the list, which the
+		// check after every step keeps equal to the model's order.
+		idOf := func(key string) string {
+			i := slices.IndexFunc(m.ordered(e.clock.Now()), func(it mItem) bool { return it.key == key })
+			return e.all(rt, e.user, 1000)[i].ID
 		}
 		pickLive := func(rt *rapid.T) (int, bool) {
 			live := m.live(e.clock.Now())
@@ -151,23 +176,30 @@ func TestServiceMatchesModel(t *testing.T) {
 				return 0, false
 			}
 			i := rapid.IntRange(0, len(live)-1).Draw(rt, "pick")
-			return m.index(live[i].text), true
+			return m.index(live[i].key), true
 		}
 
 		steps := rapid.IntRange(1, 40).Draw(rt, "steps")
 		for range steps {
 			now := e.clock.Now()
-			switch op := rapid.IntRange(0, 8).Draw(rt, "op"); op {
+			switch op := rapid.IntRange(0, 9).Draw(rt, "op"); op {
 			case 0, 1: // create
 				text := rapid.SampledFrom(texts).Draw(rt, "text")
 				if _, _, err := e.svc.Create(ctx, e.user, "web", []byte(text)); err != nil {
 					rt.Fatal(err)
 				}
 				m.create(text, now)
+			case 9: // create a file: same bytes as another file bump it
+				content := rapid.SampledFrom([]string{"a", "b"}).Draw(rt, "content")
+				name := rapid.SampledFrom([]string{"x.txt", "y.txt", "A.txt"}).Draw(rt, "name")
+				if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: name, MIME: "text/plain", Content: []byte(content)}); err != nil {
+					rt.Fatal(err)
+				}
+				m.createFile(content, name, now)
 			case 2: // toggle pin
 				if i, ok := pickLive(rt); ok {
 					p := !m.list[i].pinned
-					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].text), items.Patch{Pinned: &p}); err != nil {
+					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].key), items.Patch{Pinned: &p}); err != nil {
 						rt.Fatal(err)
 					}
 					m.list[i].pinned = p
@@ -175,7 +207,7 @@ func TestServiceMatchesModel(t *testing.T) {
 			case 3: // toggle sensitive
 				if i, ok := pickLive(rt); ok {
 					s := !m.list[i].sensitive
-					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].text), items.Patch{Sensitive: &s}); err != nil {
+					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].key), items.Patch{Sensitive: &s}); err != nil {
 						rt.Fatal(err)
 					}
 					m.list[i].sensitive = s
@@ -186,7 +218,7 @@ func TestServiceMatchesModel(t *testing.T) {
 				}
 			case 4: // delete
 				if i, ok := pickLive(rt); ok {
-					if err := e.svc.Delete(ctx, e.user, idOf(m.list[i].text)); err != nil {
+					if err := e.svc.Delete(ctx, e.user, idOf(m.list[i].key)); err != nil {
 						rt.Fatal(err)
 					}
 					m.list = slices.Delete(m.list, i, i+1)
@@ -197,7 +229,7 @@ func TestServiceMatchesModel(t *testing.T) {
 				}
 				live := m.live(now)
 				m.list = slices.DeleteFunc(m.list, func(it mItem) bool {
-					return !it.pinned && slices.ContainsFunc(live, func(l mItem) bool { return l.text == it.text })
+					return !it.pinned && slices.ContainsFunc(live, func(l mItem) bool { return l.key == it.key })
 				})
 			case 6: // time moves forward
 				d := rapid.SampledFrom([]time.Duration{time.Second, 10 * time.Minute, 15 * time.Minute, time.Hour, 24 * time.Hour}).Draw(rt, "forward")
@@ -235,8 +267,12 @@ func TestServiceMatchesModel(t *testing.T) {
 			}
 			var wantFound []string
 			for _, it := range m.ordered(now) {
-				if strings.Contains(strings.ToLower(it.text), strings.ToLower(q)) {
-					wantFound = append(wantFound, describe(it.text, it.pinned, it.sensitive, it.expires))
+				matched := it.text
+				if it.name != "" {
+					matched = it.name
+				}
+				if strings.Contains(strings.ToLower(matched), strings.ToLower(q)) {
+					wantFound = append(wantFound, describe(it.label(), it.pinned, it.sensitive, it.expires))
 				}
 			}
 			if gotFound := describeViews(found); !slices.Equal(gotFound, wantFound) {

@@ -107,6 +107,7 @@ func serve(ctx context.Context, getenv func(string) string, logOut io.Writer) er
 		RetentionDays:  cfg.RetentionDays,
 		SensitiveTTL:   cfg.SensitiveTTL,
 		MaxTextBytes:   cfg.MaxTextBytes,
+		MaxFileBytes:   cfg.MaxFileBytes,
 	})
 	if err != nil {
 		return err

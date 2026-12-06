@@ -34,8 +34,8 @@ func userVersion(t *testing.T, d *DB) int {
 
 func TestMigrateFromEmpty(t *testing.T) {
 	d, _ := openTemp(t)
-	if got := userVersion(t, d); got != 2 || SchemaVersion() != 2 {
-		t.Fatalf("user_version %d, SchemaVersion %d, want 2", got, SchemaVersion())
+	if got := userVersion(t, d); got != 3 || SchemaVersion() != 3 {
+		t.Fatalf("user_version %d, SchemaVersion %d, want 3", got, SchemaVersion())
 	}
 	rows, err := d.sql.Query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
 	if err != nil {
@@ -48,7 +48,7 @@ func TestMigrateFromEmpty(t *testing.T) {
 		rows.Scan(&n)
 		names = append(names, n)
 	}
-	want := "audit_log,enrollments,items,passkeys,sessions,users"
+	want := "audit_log,enrollments,item_files,items,passkeys,sessions,users"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("tables %s, want %s", got, want)
 	}
@@ -105,7 +105,7 @@ func TestMigrateFromVersion1(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if got := userVersion(t, d); got != 2 {
+	if got := userVersion(t, d); got != SchemaVersion() {
 		t.Fatalf("user_version %d", got)
 	}
 	if got := itemIndexes(t, d); got != "items_expires,items_user_mac,items_user_pinned_id" {

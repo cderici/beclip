@@ -37,6 +37,7 @@ func TestDefaults(t *testing.T) {
 		{"RetentionDays", c.RetentionDays, 30},
 		{"SensitiveTTL", c.SensitiveTTL, 15 * time.Minute},
 		{"MaxTextBytes", c.MaxTextBytes, int64(1 << 20)},
+		{"MaxFileBytes", c.MaxFileBytes, int64(20 << 20)},
 		{"BackupRecipient", c.BackupRecipient, ""},
 	}
 	for _, ch := range checks {
@@ -56,6 +57,7 @@ func TestExplicitValues(t *testing.T) {
 	m["BECLIP_RETENTION_DAYS"] = "2"
 	m["BECLIP_SENSITIVE_TTL"] = "90s"
 	m["BECLIP_MAX_TEXT_BYTES"] = "4096"
+	m["BECLIP_MAX_FILE_BYTES"] = "268435456"
 	m["BECLIP_BACKUP_RECIPIENT"] = "age1example"
 	c, err := Load(env(m))
 	if err != nil {
@@ -85,6 +87,7 @@ func TestExplicitValues(t *testing.T) {
 		{"RetentionDays", c.RetentionDays, 2},
 		{"SensitiveTTL", c.SensitiveTTL, 90 * time.Second},
 		{"MaxTextBytes", c.MaxTextBytes, int64(4096)},
+		{"MaxFileBytes", c.MaxFileBytes, int64(256 << 20)},
 		{"BackupRecipient", c.BackupRecipient, "age1example"},
 	}
 	for _, ch := range checks {
@@ -153,6 +156,9 @@ func TestInvalidValues(t *testing.T) {
 		{"BECLIP_SENSITIVE_TTL", "0s", "BECLIP_SENSITIVE_TTL: must be positive"},
 		{"BECLIP_SENSITIVE_TTL", "15", `BECLIP_SENSITIVE_TTL: time: missing unit in duration "15"`},
 		{"BECLIP_MAX_TEXT_BYTES", "0", "BECLIP_MAX_TEXT_BYTES: must be positive"},
+		{"BECLIP_MAX_FILE_BYTES", "0", "BECLIP_MAX_FILE_BYTES: must be positive"},
+		{"BECLIP_MAX_FILE_BYTES", "268435457", "BECLIP_MAX_FILE_BYTES: must be at most 268435456"},
+		{"BECLIP_MAX_FILE_BYTES", "20M", `BECLIP_MAX_FILE_BYTES: strconv.Atoi: parsing "20M": invalid syntax`},
 	}
 	for _, tc := range cases {
 		m := base()

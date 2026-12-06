@@ -15,7 +15,11 @@ type ItemRepo struct{ db *DB }
 // Items returns the item repository.
 func (d *DB) Items() ItemRepo { return ItemRepo{d} }
 
-const itemCols = "id, user_id, kind, mime, size, content_mac, content, source, created_at, pinned, sensitive, expires_at"
+// itemCols are the columns of a Record. The bytes of images and files live
+// in item_files, which only FileContent reads: SQLite stores a large blob
+// as a chain of pages, and reading any column stored after it would walk
+// the whole chain.
+const itemCols = "id, user_id, kind, mime, size, content_mac, content, source, created_at, pinned, sensitive, expires_at, name"
 
 // live is the condition for items that have not expired at the time bound
 // to the named parameter :now.
@@ -28,7 +32,7 @@ func scanItem(s scanner) (items.Record, error) {
 	var created int64
 	var expires sql.NullInt64
 	err := s.Scan(&r.ID, &r.UserID, &r.Kind, &r.MIME, &r.Size, &r.MAC, &r.Sealed,
-		&r.Source, &created, &r.Pinned, &r.Sensitive, &expires)
+		&r.Source, &created, &r.Pinned, &r.Sensitive, &expires, &r.Name)
 	r.CreatedAt, r.ExpiresAt = fromMS(created), fromNullMS(expires)
 	return r, err
 }
@@ -119,6 +123,18 @@ func (r ItemRepo) Get(ctx context.Context, userID int64, id string, now time.Tim
 	return getItem(ctx, r.db.sql, userID, id, now)
 }
 
+func (r ItemRepo) FileContent(ctx context.Context, userID int64, id string, now time.Time) ([]byte, error) {
+	var content []byte
+	err := r.db.sql.QueryRowContext(ctx,
+		"SELECT f.content FROM item_files f JOIN items ON items.id = f.item_id"+
+			" WHERE items.user_id = :user AND items.id = :id AND "+live,
+		sql.Named("user", userID), sql.Named("id", id), sql.Named("now", ms(now))).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, items.ErrNotFound
+	}
+	return content, err
+}
+
 func (r ItemRepo) MaxID(ctx context.Context) (string, error) {
 	var id sql.NullString
 	err := r.db.sql.QueryRowContext(ctx, "SELECT MAX(id) FROM items").Scan(&id)
@@ -139,19 +155,34 @@ func (t itemTx) FindByMAC(userID int64, mac []byte) (items.Record, bool, error) 
 	return rec, err == nil, err
 }
 
-func (t itemTx) Insert(r items.Record) error {
+func (t itemTx) Insert(r items.Record, file []byte) error {
 	_, err := t.tx.ExecContext(t.ctx,
-		"INSERT INTO items ("+itemCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO items ("+itemCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		r.ID, r.UserID, r.Kind, r.MIME, r.Size, r.MAC, r.Sealed, r.Source,
-		ms(r.CreatedAt), r.Pinned, r.Sensitive, nullMS(r.ExpiresAt))
+		ms(r.CreatedAt), r.Pinned, r.Sensitive, nullMS(r.ExpiresAt), r.Name)
+	if err != nil || file == nil {
+		return err
+	}
+	_, err = t.tx.ExecContext(t.ctx, "INSERT INTO item_files (item_id, content) VALUES (?, ?)", r.ID, file)
 	return err
 }
 
-func (t itemTx) Rekey(oldID string, r items.Record) error {
+func (t itemTx) Rekey(oldID string, r items.Record, file []byte) error {
+	// The old bytes go first: an ON UPDATE CASCADE would rewrite them
+	// under the new id only to be replaced.
+	if file != nil {
+		if _, err := t.tx.ExecContext(t.ctx, "DELETE FROM item_files WHERE item_id = ?", oldID); err != nil {
+			return err
+		}
+	}
 	res, err := t.tx.ExecContext(t.ctx,
-		"UPDATE items SET id = ?, created_at = ?, content = ?, expires_at = ? WHERE id = ? AND user_id = ?",
-		r.ID, ms(r.CreatedAt), r.Sealed, nullMS(r.ExpiresAt), oldID, r.UserID)
-	return oneRow(res, err)
+		"UPDATE items SET id = ?, created_at = ?, content = ?, expires_at = ?, name = ?, mime = ? WHERE id = ? AND user_id = ?",
+		r.ID, ms(r.CreatedAt), r.Sealed, nullMS(r.ExpiresAt), r.Name, r.MIME, oldID, r.UserID)
+	if err := oneRow(res, err); err != nil || file == nil {
+		return err
+	}
+	_, err = t.tx.ExecContext(t.ctx, "INSERT INTO item_files (item_id, content) VALUES (?, ?)", r.ID, file)
+	return err
 }
 
 func (t itemTx) Get(userID int64, id string, now time.Time) (items.Record, error) {

@@ -32,7 +32,8 @@ BECLIP_TRUSTED_PROXIES=192.0.2.1/32
 # BECLIP_RETENTION_ITEMS=500
 # BECLIP_RETENTION_DAYS=30
 # BECLIP_SENSITIVE_TTL=15m
-# BECLIP_MAX_TEXT_BYTES=1048576   # raise the proxy's body limit with it
+# BECLIP_MAX_TEXT_BYTES=1048576
+# BECLIP_MAX_FILE_BYTES=20971520  # images and files, at most 268435456; raise the proxy's body limit with it
 ```
 
 `BECLIP_PUBLIC_URL` must be the address people type in the browser. It
@@ -64,7 +65,13 @@ Whatever the proxy, it must:
 - connect from an address listed in `BECLIP_TRUSTED_PROXIES`;
 - not buffer `GET /api/events` (a long-lived event stream with a heartbeat
   every 25 seconds);
-- accept request bodies at least as large as `BECLIP_MAX_TEXT_BYTES`.
+- accept request bodies a little larger than both `BECLIP_MAX_TEXT_BYTES`
+  and `BECLIP_MAX_FILE_BYTES` (which is 20 MiB by default); a file upload
+  adds a few hundred bytes of framing;
+- give uploads time: Traefik v3 cuts a request whose body takes longer
+  than the entrypoint's `respondingTimeouts.readTimeout` (60 seconds by
+  default), so a 20 MiB upload then needs about 2.8 Mbit/s. Raise it there
+  if uploads come over slow links.
 
 Requests that reach BeClip directly over plain HTTP, not through the
 proxy, get `421 Misdirected Request`.
