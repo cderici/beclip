@@ -109,25 +109,41 @@ func TestCreateErrors(t *testing.T) {
 func TestListPaginationAndSearch(t *testing.T) {
 	a := newApp(t)
 	c := a.loggedIn()
+	ids := map[string]string{}
 	for _, s := range []string{"one", "two", "three", "Thirty"} {
 		a.clock.Advance(time.Second)
-		c.push(s)
+		ids[s] = decode[itemJSON](t, c.push(s).body).ID
 	}
+	if res := c.do("PATCH", "/api/items/"+ids["two"], "application/json", `{"pinned":true}`); res.code != 200 {
+		t.Fatalf("pin: %d", res.code)
+	}
+	// Pinned first, then newest first; the cursor names the page's last item.
 	p1 := decode[listResp](t, c.do("GET", "/api/items?limit=3", "", "").body)
-	if len(p1.Items) != 3 || p1.Next == nil || *p1.Items[0].Text != "Thirty" {
-		t.Fatalf("page 1 %+v", p1)
+	if got := texts(p1.Items); got != "two,Thirty,three" || p1.Next == nil || *p1.Next != "u."+ids["three"] {
+		t.Fatalf("page 1 %s next %v", got, p1.Next)
 	}
 	p2 := decode[listResp](t, c.do("GET", "/api/items?limit=3&before="+*p1.Next, "", "").body)
-	if len(p2.Items) != 1 || *p2.Items[0].Text != "one" || p2.Next != nil {
-		t.Fatalf("page 2 %+v", p2)
+	if got := texts(p2.Items); got != "one" || p2.Next != nil {
+		t.Fatalf("page 2 %s next %v", got, p2.Next)
 	}
-	s := decode[listResp](t, c.do("GET", "/api/items?q=th", "", "").body)
-	if len(s.Items) != 2 || *s.Items[0].Text != "Thirty" || *s.Items[1].Text != "three" {
-		t.Fatalf("search %+v", s)
+	p1b := decode[listResp](t, c.do("GET", "/api/items?limit=1", "", "").body)
+	if p1b.Next == nil || *p1b.Next != "p."+ids["two"] {
+		t.Fatalf("pinned cursor %v", p1b.Next)
 	}
-	for _, q := range []string{"limit=0", "limit=201", "limit=x", "before=nope", "before=01J0000000000000000000000I"} {
+	s := decode[listResp](t, c.do("GET", "/api/items?q=t", "", "").body)
+	if got := texts(s.Items); got != "two,Thirty,three" {
+		t.Fatalf("search %s", got)
+	}
+	for _, q := range []string{"limit=0", "limit=201", "limit=x"} {
 		if res := c.do("GET", "/api/items?"+q, "", ""); res.code != 400 {
 			t.Errorf("%s: %d", q, res.code)
+		}
+	}
+	// A bare item id is not a cursor.
+	for _, q := range []string{"before=nope", "before=" + ids["one"], "before=u.01J0000000000000000000000I"} {
+		res := c.do("GET", "/api/items?"+q, "", "")
+		if res.code != 400 || decode[map[string]string](t, res.body)["error"] != "before must be a cursor from a previous page" {
+			t.Errorf("%s: %d %s", q, res.code, res.body)
 		}
 	}
 	empty := c.do("GET", "/api/items?q=zzz", "", "")
@@ -200,4 +216,12 @@ func TestOtherUsersItemsAreInvisible(t *testing.T) {
 	if res := other.do("DELETE", "/api/items/"+item.ID, "", ""); res.code != 404 {
 		t.Fatalf("other user's delete: %d", res.code)
 	}
+}
+
+func texts(list []itemJSON) string {
+	var out []string
+	for _, it := range list {
+		out = append(out, *it.Text)
+	}
+	return strings.Join(out, ",")
 }

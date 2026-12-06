@@ -68,12 +68,13 @@ type Ref struct {
 // skip items whose ExpiresAt is not after now.
 type Repo interface {
 	WithTx(ctx context.Context, fn func(TxRepo) error) error
-	// List returns up to limit live items of userID with ID < before
-	// (no bound when before is ""), newest first.
-	List(ctx context.Context, userID int64, before string, limit int, now time.Time) ([]Record, error)
-	// Scan calls fn for live items of userID with ID < before, newest
-	// first, until fn returns false or an error.
-	Scan(ctx context.Context, userID int64, before string, now time.Time, fn func(Record) (bool, error)) error
+	// List returns up to limit live items of userID that sort after the
+	// cursor (all of them when after is nil), in list order: pinned
+	// first, then newest first.
+	List(ctx context.Context, userID int64, after *Cursor, limit int, now time.Time) ([]Record, error)
+	// Scan calls fn for the live items of userID that sort after the
+	// cursor, in list order, until fn returns false or an error.
+	Scan(ctx context.Context, userID int64, after *Cursor, now time.Time, fn func(Record) (bool, error)) error
 	Get(ctx context.Context, userID int64, id string, now time.Time) (Record, error)
 	// MaxID returns the greatest item ID of any user, or "".
 	MaxID(ctx context.Context) (string, error)
@@ -399,44 +400,46 @@ func (s *Service) sweepTx(tx TxRepo, now time.Time) (map[int64][]Event, error) {
 	return out, nil
 }
 
-// List returns up to limit live items older than before ("" for the
-// newest), and the cursor for the next page ("" when there is none).
-func (s *Service) List(ctx context.Context, userID int64, before string, limit int) ([]View, string, error) {
+// List returns up to limit live items that sort after the cursor (from
+// the start when after is nil), pinned first and then newest first, and
+// the cursor for the next page (nil when there is none).
+func (s *Service) List(ctx context.Context, userID int64, after *Cursor, limit int) ([]View, *Cursor, error) {
 	if limit < 1 {
-		return nil, "", ErrBadLimit
+		return nil, nil, ErrBadLimit
 	}
-	recs, err := s.repo.List(ctx, userID, before, limit+1, s.now())
+	recs, err := s.repo.List(ctx, userID, after, limit+1, s.now())
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
-	next := ""
+	var next *Cursor
 	if len(recs) > limit {
 		recs = recs[:limit]
-		next = recs[limit-1].ID
+		next = cursorOf(recs[limit-1])
 	}
 	views := make([]View, 0, len(recs))
 	for _, r := range recs {
 		v, err := s.view(r)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		views = append(views, v)
 	}
 	return views, next, nil
 }
 
-// Search returns up to limit live items older than before whose text
-// contains q under Unicode simple case folding, newest first, and the
-// cursor for the next page. Contents are encrypted, so each candidate is
-// opened and matched in memory.
-func (s *Service) Search(ctx context.Context, userID int64, q, before string, limit int) ([]View, string, error) {
+// Search returns up to limit live items that sort after the cursor and
+// whose text contains q under Unicode simple case folding, in list order,
+// and the cursor for the next page (nil when there is none). Contents are
+// encrypted, so each candidate is opened and matched in memory.
+func (s *Service) Search(ctx context.Context, userID int64, q string, after *Cursor, limit int) ([]View, *Cursor, error) {
 	if limit < 1 {
-		return nil, "", ErrBadLimit
+		return nil, nil, ErrBadLimit
 	}
 	needle := fold(q)
 	views := []View{}
-	next := ""
-	err := s.repo.Scan(ctx, userID, before, s.now(), func(r Record) (bool, error) {
+	var last Record
+	var next *Cursor
+	err := s.repo.Scan(ctx, userID, after, s.now(), func(r Record) (bool, error) {
 		content, err := s.open(r)
 		if err != nil {
 			return false, err
@@ -445,14 +448,15 @@ func (s *Service) Search(ctx context.Context, userID int64, q, before string, li
 			return true, nil
 		}
 		if len(views) == limit {
-			next = views[limit-1].ID
+			next = cursorOf(last)
 			return false, nil
 		}
 		views = append(views, viewOf(r, content))
+		last = r
 		return true, nil
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	return views, next, nil
 }

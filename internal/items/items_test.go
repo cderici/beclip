@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,17 +99,17 @@ func (e *env) create(t tb, user int64, text string) items.View {
 	return v
 }
 
-// all walks every page and returns the views, newest first.
+// all walks every page and returns the views in list order.
 func (e *env) all(t tb, user int64, pageSize int) []items.View {
 	var out []items.View
-	cursor := ""
+	var cursor *items.Cursor
 	for {
 		page, next, err := e.svc.List(context.Background(), user, cursor, pageSize)
 		if err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, page...)
-		if next == "" {
+		if next == nil {
 			return out
 		}
 		cursor = next
@@ -311,6 +312,52 @@ func TestConcurrentPatchesLastEventMatchesState(t *testing.T) {
 	}
 }
 
+// TestListPinnedFirst checks the list order (pinned first, each group
+// newest first) and that each page's cursor names its last item.
+func TestListPinnedFirst(t *testing.T) {
+	e := newEnv(t, defaultConfig())
+	ids := map[string]string{}
+	for _, s := range []string{"a", "b", "c", "d", "e"} {
+		e.clock.Advance(time.Second)
+		ids[s] = e.create(t, e.user, s).ID
+	}
+	yes := true
+	for _, s := range []string{"b", "d"} {
+		if _, err := e.svc.Update(context.Background(), e.user, ids[s], items.Patch{Pinned: &yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	var cursors []string
+	var got []string
+	var after *items.Cursor
+	for {
+		page, next, err := e.svc.List(ctx, e.user, after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, texts(page))
+		if next == nil {
+			break
+		}
+		cursors = append(cursors, next.String())
+		after = next
+	}
+	if strings.Join(got, "|") != "d,b|e,c|a" {
+		t.Fatalf("pages %q", got)
+	}
+	if want := []string{"p." + ids["b"], "u." + ids["c"]}; !slices.Equal(cursors, want) {
+		t.Fatalf("cursors %q, want %q", cursors, want)
+	}
+	if got := texts(e.all(t, e.user, 1)); got != "d,b,e,c,a" {
+		t.Fatalf("one per page: %q", got)
+	}
+	found, _, err := e.svc.Search(ctx, e.user, "", nil, 10)
+	if err != nil || texts(found) != "d,b,e,c,a" {
+		t.Fatalf("search order: %q %v", texts(found), err)
+	}
+}
+
 func TestUpdateFlags(t *testing.T) {
 	e := newEnv(t, defaultConfig())
 	v := e.create(t, e.user, "secret")
@@ -357,7 +404,7 @@ func TestExpiredButUnsweptIsAbsent(t *testing.T) {
 	if got := e.all(t, e.user, 50); len(got) != 0 {
 		t.Fatalf("list shows %q", texts(got))
 	}
-	if got, _, _ := e.svc.Search(ctx, e.user, "tok", "", 50); len(got) != 0 {
+	if got, _, _ := e.svc.Search(ctx, e.user, "tok", nil, 50); len(got) != 0 {
 		t.Fatal("search shows the expired item")
 	}
 	if _, _, err := e.svc.Raw(ctx, e.user, v.ID); !errors.Is(err, items.ErrNotFound) {
@@ -423,18 +470,18 @@ func TestRetentionRules(t *testing.T) {
 		e.create(t, e.user, s)
 	}
 	// Count rule: two unpinned items stay; the pinned one doesn't count.
-	if got := texts(e.all(t, e.user, 50)); got != "c,b,pinned old" {
+	if got := texts(e.all(t, e.user, 50)); got != "pinned old,c,b" {
 		t.Fatalf("after count rule: %q", got)
 	}
 	// Age rule: an unpinned item older than one day goes; the pinned one stays.
 	e.clock.Advance(24*time.Hour - time.Second) // b is now exactly one day old: kept
 	mustSweep(t, e)
-	if got := texts(e.all(t, e.user, 50)); got != "c,b,pinned old" {
+	if got := texts(e.all(t, e.user, 50)); got != "pinned old,c,b" {
 		t.Fatalf("at exactly one day: %q", got)
 	}
 	e.clock.Advance(time.Millisecond)
 	mustSweep(t, e)
-	if got := texts(e.all(t, e.user, 50)); got != "c,pinned old" {
+	if got := texts(e.all(t, e.user, 50)); got != "pinned old,c" {
 		t.Fatalf("after one day: %q", got)
 	}
 }
@@ -490,22 +537,22 @@ func TestSearchFoldsCaseAndPaginates(t *testing.T) {
 	}
 	ctx := context.Background()
 	// U+212A KELVIN SIGN folds together with k and K.
-	got, next, err := e.svc.Search(ctx, e.user, "K", "", 1)
-	if err != nil || texts(got) != "kilo" || next == "" {
-		t.Fatalf("page 1 = %q next=%q err=%v", texts(got), next, err)
+	got, next, err := e.svc.Search(ctx, e.user, "K", nil, 1)
+	if err != nil || texts(got) != "kilo" || next == nil || *next != (items.Cursor{ID: got[0].ID}) {
+		t.Fatalf("page 1 = %q next=%v err=%v", texts(got), next, err)
 	}
 	got, next, _ = e.svc.Search(ctx, e.user, "K", next, 1)
-	if texts(got) != "Kelvin 5K" || next != "" {
-		t.Fatalf("page 2 = %q next=%q", texts(got), next)
+	if texts(got) != "Kelvin 5K" || next != nil {
+		t.Fatalf("page 2 = %q next=%v", texts(got), next)
 	}
-	if got, _, _ := e.svc.Search(ctx, e.user, "σίσυφος", "", 10); len(got) != 0 {
+	if got, _, _ := e.svc.Search(ctx, e.user, "σίσυφος", nil, 10); len(got) != 0 {
 		t.Fatal("accented query matched unaccented text")
 	}
 	// ς (final sigma) folds with σ and Σ; strings.ToLower would not match it.
-	if got, _, _ := e.svc.Search(ctx, e.user, "φος", "", 10); texts(got) != "ΣΙΣΥΦΟΣ" {
+	if got, _, _ := e.svc.Search(ctx, e.user, "φος", nil, 10); texts(got) != "ΣΙΣΥΦΟΣ" {
 		t.Fatalf("final sigma folding: %q", texts(got))
 	}
-	if got, _, _ := e.svc.Search(ctx, e.other, "kilo", "", 10); len(got) != 0 {
+	if got, _, _ := e.svc.Search(ctx, e.other, "kilo", nil, 10); len(got) != 0 {
 		t.Fatal("search crossed users")
 	}
 }
@@ -582,16 +629,16 @@ func TestRetentionAndEventsArePerUser(t *testing.T) {
 func TestBadLimit(t *testing.T) {
 	e := newEnv(t, defaultConfig())
 	for _, n := range []int{0, -1, -2} {
-		if _, _, err := e.svc.List(context.Background(), e.user, "", n); !errors.Is(err, items.ErrBadLimit) {
+		if _, _, err := e.svc.List(context.Background(), e.user, nil, n); !errors.Is(err, items.ErrBadLimit) {
 			t.Errorf("List limit %d: %v", n, err)
 		}
-		if _, _, err := e.svc.Search(context.Background(), e.user, "x", "", n); !errors.Is(err, items.ErrBadLimit) {
+		if _, _, err := e.svc.Search(context.Background(), e.user, "x", nil, n); !errors.Is(err, items.ErrBadLimit) {
 			t.Errorf("Search limit %d: %v", n, err)
 		}
 	}
-	got, next, err := e.svc.Search(context.Background(), e.user, "x", "", 5)
-	if err != nil || got == nil || len(got) != 0 || next != "" {
-		t.Fatalf("empty search: %v %q %v (want an empty, non-nil slice)", got, next, err)
+	got, next, err := e.svc.Search(context.Background(), e.user, "x", nil, 5)
+	if err != nil || got == nil || len(got) != 0 || next != nil {
+		t.Fatalf("empty search: %v %v %v (want an empty, non-nil slice)", got, next, err)
 	}
 }
 

@@ -1,4 +1,4 @@
-// The list's data flow: reloads, older pages, live events and stream
+// The list's data flow: reloads, later pages, live events and stream
 // reconnection. The network, the stream and timers are passed in, so the
 // sequencing can be tested without a browser.
 
@@ -113,7 +113,7 @@ export class Controller {
   }
 
   /**
-   * Loads the next older page, if any. Returns whether it added one. While
+   * Loads the next page, if any. Returns whether it added one. While
    * a reload runs it does nothing: the cursor still belongs to the old list.
    */
   async loadMore(): Promise<boolean> {

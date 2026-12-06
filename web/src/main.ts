@@ -49,11 +49,11 @@ const controller = new Controller({
 const rows = new Map<string, { item: Item; li: HTMLLIElement }>();
 
 /**
- * Updates the list in place: unchanged rows stay in the document, so a
- * text selection or focus inside them survives live updates.
+ * Updates the two lists in place: pinned items in #pinned, the rest in
+ * #items. Unchanged rows stay in the document, so a text selection or
+ * focus inside them survives live updates.
  */
 function render(): void {
-  const list = $("items");
   const items = controller.state.items;
   const wanted = new Set(items.map((it) => it.id));
   for (const [id, row] of rows) {
@@ -72,12 +72,24 @@ function render(): void {
       rows.set(item.id, { item, li: renderItem(item) });
     }
   }
+  const pinned = items.filter((it) => it.pinned);
+  $("pinned-section").hidden = pinned.length === 0;
+  place($("pinned"), pinned);
+  place($("items"), items.filter((it) => !it.pinned));
+  $("empty").hidden = items.length > 0;
+  $("sentinel").hidden = controller.state.next === null;
+}
+
+/**
+ * Orders list's rows as items. A row that is in the other list is moved
+ * here by insertBefore; a row that left this list is moved by the other
+ * list's call.
+ */
+function place(list: HTMLElement, items: Item[]): void {
   const current = [...list.children].map((li) => (li as HTMLElement).dataset.id ?? "");
   for (const m of moves(current, items.map((it) => it.id))) {
     list.insertBefore(rows.get(m.key)!.li, m.before === null ? null : rows.get(m.before)!.li);
   }
-  $("empty").hidden = items.length > 0;
-  $("sentinel").hidden = controller.state.next === null;
 }
 
 function button(label: string, title: string, onClick: () => void, pressed?: boolean): HTMLButtonElement {
@@ -142,7 +154,7 @@ function renderItem(item: Item): HTMLLIElement {
   return li;
 }
 
-/** Loads older pages while the sentinel is on screen. */
+/** Loads later pages while the sentinel is on screen. */
 async function fillScreen(): Promise<void> {
   const sentinel = $("sentinel");
   while (!sentinel.hidden && sentinel.getBoundingClientRect().top < window.innerHeight) {

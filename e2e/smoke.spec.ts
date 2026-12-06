@@ -23,7 +23,7 @@ async function clipboardText(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-test("enroll, paste, live update, copy, pin, delete and sign in again", async ({ browser }) => {
+test("enroll, paste, live update, copy, pin, unpin, delete and sign in again", async ({ browser }) => {
   expect(enrollLink, "ENROLL_LINK must be set").toContain("/enroll#t=");
   const context = await browser.newContext();
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -67,10 +67,15 @@ test("enroll, paste, live update, copy, pin, delete and sign in again", async ({
   // The write waits for a fetch of the full text, so poll the clipboard.
   await expect.poll(() => clipboardText(second)).toBe(big);
 
-  // Pin, then delete; both tabs follow.
+  // Pinning moves the item into the pinned section on both tabs, above the
+  // newer big item; unpinning moves it back. Then delete; both tabs follow.
+  await first.locator("#items .item", { hasText: "pasted from e2e" }).getByRole("button", { name: "Pin" }).click();
+  await expect(second.locator("#pinned .item")).toHaveText([/pasted from e2e/]);
+  await expect(second.locator("#items .item")).toHaveCount(1);
+  await first.locator("#pinned .item").getByRole("button", { name: "Unpin" }).click();
+  await expect(second.locator("#pinned-section")).toBeHidden();
+  await expect(second.locator("#items .item")).toHaveCount(2);
   const small = first.locator("#items .item", { hasText: "pasted from e2e" });
-  await small.getByRole("button", { name: "Pin" }).click();
-  await expect(second.locator("#items .item.pinned")).toHaveCount(1);
   await small.getByRole("button", { name: "Delete" }).click();
   await expect(second.locator("#items .item", { hasText: "pasted from e2e" })).toHaveCount(0);
   await expect(second.locator("#items .item")).toHaveCount(1);

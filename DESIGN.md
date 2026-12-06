@@ -1,6 +1,6 @@
 # BeClip — Design
 
-BeClip is a self-hosted, browser-first clipboard that works across devices. You open one web page from any device or OS and see your clipboard history, newest first. Each item has a **Copy** button that puts it on that device's local clipboard.
+BeClip is a self-hosted, browser-first clipboard that works across devices. You open one web page from any device or OS and see your clipboard history: pinned items on top, then the rest newest first. Each item has a **Copy** button that puts it on that device's local clipboard.
 
 The name: beryllium oxide conducts heat almost as well as a metal while staying an electrical insulator. BeClip aims to do the same with your clipboard: move it fast, keep it sealed.
 
@@ -67,7 +67,7 @@ beclip admin backup [--recipient age1...] <file>   # consistent snapshot (VACUUM
 ## HTTP API
 
 ```
-GET    /api/items?before=<id>&limit=50&q=<text>   newest first, cursor pagination, optional search
+GET    /api/items?before=<cursor>&limit=50&q=<text>   pinned first, then newest first; cursor pagination, optional search
 POST   /api/items                        text/plain body, or multipart (image/file)
 GET    /api/items/{id}/raw
 PATCH  /api/items/{id}                   {pinned, sensitive}
@@ -81,6 +81,8 @@ POST   /auth/logout
 GET    /healthz   /readyz
 ```
 
+The list puts pinned items first, so `beclip pull` (M2, "the newest item") needs a newest-first listing, which the API does not offer yet.
+
 ## Auth
 
 - **Browser:** passkeys (WebAuthn). A successful login sets a session cookie: `HttpOnly; Secure; SameSite=Strict`.
@@ -89,7 +91,7 @@ GET    /healthz   /readyz
 
 ## Frontend
 
-- One list, newest on top, that grows downward with infinite scroll. Each item has **Copy**, pin, delete and a sensitive toggle, plus there's a search box.
+- Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, delete and a sensitive toggle, plus there's a search box.
 - **Adding:** a paste anywhere on the page adds an item, drag-and-drop adds images and files, and a text box covers mobile.
 - **Copy rules (iOS Safari is strict about user gestures):**
   - Text up to 64 KB is inlined in the list response, so `navigator.clipboard.writeText()` runs synchronously inside the click.

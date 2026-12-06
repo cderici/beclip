@@ -86,15 +86,32 @@ func describe(text string, pinned, sensitive bool, expires time.Time) string {
 	return fmt.Sprintf("%s/p=%v/s=%v/e=%d", text, pinned, sensitive, expires.UnixMilli())
 }
 
+// ordered returns live items in list order: pinned first, then newest
+// first. m.list is newest first, so a stable partition gives that order.
+func (m *model) ordered(now time.Time) []mItem {
+	out := m.live(now)
+	slices.SortStableFunc(out, func(a, b mItem) int {
+		switch {
+		case a.pinned == b.pinned:
+			return 0
+		case a.pinned:
+			return -1
+		default:
+			return 1
+		}
+	})
+	return out
+}
+
 func (m *model) visible(now time.Time) []string {
 	var out []string
-	for _, it := range m.live(now) {
+	for _, it := range m.ordered(now) {
 		out = append(out, describe(it.text, it.pinned, it.sensitive, it.expires))
 	}
 	return out
 }
 
-func viewsDesc(vs []items.View) []string {
+func describeViews(vs []items.View) []string {
 	var out []string
 	for _, v := range vs {
 		out = append(out, describe(v.Text, v.Pinned, v.Sensitive, v.ExpiresAt))
@@ -197,32 +214,32 @@ func TestServiceMatchesModel(t *testing.T) {
 
 			now = e.clock.Now()
 			page := rapid.IntRange(1, 4).Draw(rt, "page")
-			got, want := viewsDesc(e.all(rt, e.user, page)), m.visible(now)
+			got, want := describeViews(e.all(rt, e.user, page)), m.visible(now)
 			if !slices.Equal(got, want) {
 				rt.Fatalf("list mismatch\n got %v\nwant %v", got, want)
 			}
 
 			q := rapid.SampledFrom([]string{"a", "B", "x"}).Draw(rt, "q")
 			var found []items.View
-			cursor := ""
+			var cursor *items.Cursor
 			for {
 				vs, next, err := e.svc.Search(ctx, e.user, q, cursor, page)
 				if err != nil {
 					rt.Fatal(err)
 				}
 				found = append(found, vs...)
-				if next == "" {
+				if next == nil {
 					break
 				}
 				cursor = next
 			}
 			var wantFound []string
-			for _, it := range m.live(now) {
+			for _, it := range m.ordered(now) {
 				if strings.Contains(strings.ToLower(it.text), strings.ToLower(q)) {
 					wantFound = append(wantFound, describe(it.text, it.pinned, it.sensitive, it.expires))
 				}
 			}
-			if gotFound := viewsDesc(found); !slices.Equal(gotFound, wantFound) {
+			if gotFound := describeViews(found); !slices.Equal(gotFound, wantFound) {
 				rt.Fatalf("search %q mismatch\n got %v\nwant %v", q, gotFound, wantFound)
 			}
 		}

@@ -55,19 +55,6 @@ func toJSON(v items.View) itemJSON {
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
-// validID reports whether s looks like a ULID: 26 Crockford base32 characters.
-func validID(s string) bool {
-	if len(s) != 26 {
-		return false
-	}
-	for _, c := range s {
-		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", c) {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *srv) itemError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, items.ErrNotFound):
@@ -95,15 +82,14 @@ func (s *srv) listItems(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	before := q.Get("before")
-	if before != "" && !validID(before) {
-		writeError(w, http.StatusBadRequest, "before must be an item id")
+	before, err := items.ParseCursor(q.Get("before"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "before must be a cursor from a previous page")
 		return
 	}
 	user := sessionFrom(r.Context()).UserID
 	var views []items.View
-	var next string
-	var err error
+	var next *items.Cursor
 	if text := q.Get("q"); text != "" {
 		views, next, err = s.Items.Search(r.Context(), user, text, before, limit)
 	} else {
@@ -120,8 +106,9 @@ func (s *srv) listItems(w http.ResponseWriter, r *http.Request) {
 	for _, v := range views {
 		out.Items = append(out.Items, toJSON(v))
 	}
-	if next != "" {
-		out.Next = &next
+	if next != nil {
+		n := next.String()
+		out.Next = &n
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -1,5 +1,5 @@
-// The list state of the page: items ordered newest first, kept in step
-// with live events. Pure: no DOM, no network.
+// The list state of the page: items in list order (pinned first, then
+// newest first), kept in step with live events. Pure: no DOM, no network.
 
 export interface Item {
   id: string;
@@ -19,17 +19,33 @@ export type ItemEvent =
   | { type: "item.deleted"; ids: string[] };
 
 /**
- * ListState holds the loaded items. IDs are ULIDs, so string order is time
- * order. Events are full rows or deletions, so applying one again after a
- * fetch that already reflects it changes nothing; that is what makes the
- * buffering below correct.
+ * The list order, as the server pages it: pinned items first, then newest
+ * first. IDs are ULIDs, so string order is time order.
+ */
+export function cmp(a: Item, b: Item): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+/**
+ * ListState holds the loaded items in list order. Events are full rows or
+ * deletions, so applying one again after a fetch that already reflects it
+ * changes nothing; that is what makes the buffering below correct.
  */
 export class ListState {
-  /** Newest first. */
+  /** In list order (see cmp). */
   items: Item[] = [];
-  /** Cursor for the next (older) page, or null when everything is loaded. */
+  /** Cursor for the next page, or null when everything is loaded. */
   next: string | null = null;
-  /** In search mode, live creations are ignored until the next search. */
+  /**
+   * The last item of the newest fetched page: the server's next page
+   * starts after it. Items that sort after it are left to that page.
+   */
+  private boundary: Item | null = null;
+  /**
+   * In search mode, live creations and updates of items not loaded are
+   * ignored until the next search.
+   */
   searching = false;
 
   private resetting = false;
@@ -50,12 +66,13 @@ export class ListState {
   }
 
   /**
-   * Replaces the whole list with a fresh first page, drops older pages, and
+   * Replaces the whole list with a fresh first page, drops later pages, and
    * then applies the held events in order.
    */
   finishReset(page: Item[], next: string | null): void {
-    this.items = sortNewestFirst(page);
+    this.items = [...page].sort(cmp);
     this.next = next;
+    this.boundary = page[page.length - 1] ?? null;
     this.releaseHeld();
   }
 
@@ -68,6 +85,7 @@ export class ListState {
   clear(): void {
     this.items = [];
     this.next = null;
+    this.boundary = null;
     this.resetting = false;
     this.held = [];
     this.paging = false;
@@ -87,7 +105,7 @@ export class ListState {
   }
 
   /**
-   * Starts fetching an older page. Events keep applying at once and are
+   * Starts fetching the next page. Events keep applying at once and are
    * also remembered, so finishPage can apply them again on top of the page.
    */
   beginPage(): void {
@@ -96,15 +114,16 @@ export class ListState {
   }
 
   /**
-   * Adds an older page below the loaded items, then applies again the
+   * Adds the next page below the loaded items, then applies again the
    * events seen during the fetch, so a row the page brought back stale
    * (deleted or changed meanwhile) is corrected.
    */
   finishPage(page: Item[], next: string | null): void {
     const byId = new Map(this.items.map((it) => [it.id, it]));
     for (const it of page) if (!byId.has(it.id)) byId.set(it.id, it);
-    this.items = sortNewestFirst([...byId.values()]);
+    this.items = [...byId.values()].sort(cmp);
     this.next = next;
+    this.boundary = page[page.length - 1] ?? this.boundary;
     this.paging = false;
     const seen = this.seenDuringPage;
     this.seenDuringPage = [];
@@ -130,33 +149,35 @@ export class ListState {
         this.items = this.items.filter((it) => !gone.has(it.id));
         return;
       }
+      case "item.created":
       case "item.updated": {
-        this.items = this.items.map((it) => (it.id === ev.item.id ? ev.item : it));
-        return;
-      }
-      case "item.created": {
-        if (this.searching) return;
-        if (this.items.some((it) => it.id === ev.item.id)) {
-          this.items = this.items.map((it) => (it.id === ev.item.id ? ev.item : it));
-          return;
-        }
-        // An item older than the last loaded one belongs to a page not
-        // loaded yet; infinite scroll brings it in.
-        const last = this.items[this.items.length - 1];
-        if (this.next !== null && last !== undefined && ev.item.id < last.id) return;
-        this.items = insertNewestFirst(this.items, ev.item);
+        const present = this.items.some((it) => it.id === ev.item.id);
+        // In search mode the list holds only matches: a new item, or one
+        // not loaded, may not match the query.
+        if (this.searching && (ev.type === "item.created" || !present)) return;
+        this.upsert(ev.item);
         return;
       }
     }
   }
+
+  /**
+   * Puts item at its place in the list order, replacing an older row of
+   * it. An item that sorts after the boundary belongs to a page not loaded
+   * yet; infinite scroll brings it in.
+   */
+  private upsert(item: Item): void {
+    const rest = this.items.filter((it) => it.id !== item.id);
+    if (this.next !== null && this.boundary !== null && cmp(item, this.boundary) > 0) {
+      this.items = rest;
+      return;
+    }
+    this.items = insertOrdered(rest, item);
+  }
 }
 
-function sortNewestFirst(items: Item[]): Item[] {
-  return [...items].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-}
-
-/** Inserts one item into a newest-first list in O(n). */
-function insertNewestFirst(items: Item[], item: Item): Item[] {
-  const i = items.findIndex((it) => it.id < item.id);
+/** Inserts one item into a list in list order, in O(n). */
+function insertOrdered(items: Item[], item: Item): Item[] {
+  const i = items.findIndex((it) => cmp(item, it) < 0);
   return i < 0 ? [...items, item] : [...items.slice(0, i), item, ...items.slice(i)];
 }

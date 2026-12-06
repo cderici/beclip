@@ -34,8 +34,8 @@ type Auth interface {
 
 // Items is what the HTTP layer needs from the item service.
 type Items interface {
-	List(ctx context.Context, userID int64, before string, limit int) ([]items.View, string, error)
-	Search(ctx context.Context, userID int64, q, before string, limit int) ([]items.View, string, error)
+	List(ctx context.Context, userID int64, after *items.Cursor, limit int) ([]items.View, *items.Cursor, error)
+	Search(ctx context.Context, userID int64, q string, after *items.Cursor, limit int) ([]items.View, *items.Cursor, error)
 	Create(ctx context.Context, userID int64, source string, content []byte) (items.View, bool, error)
 	Raw(ctx context.Context, userID int64, id string) (items.View, []byte, error)
 	Update(ctx context.Context, userID int64, id string, p items.Patch) (items.View, error)

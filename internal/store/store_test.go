@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cderici/beclip/internal/items"
 )
 
 func openTemp(t *testing.T) (*DB, string) {
@@ -30,8 +34,8 @@ func userVersion(t *testing.T, d *DB) int {
 
 func TestMigrateFromEmpty(t *testing.T) {
 	d, _ := openTemp(t)
-	if got := userVersion(t, d); got != 1 || SchemaVersion() != 1 {
-		t.Fatalf("user_version %d, SchemaVersion %d, want 1", got, SchemaVersion())
+	if got := userVersion(t, d); got != 2 || SchemaVersion() != 2 {
+		t.Fatalf("user_version %d, SchemaVersion %d, want 2", got, SchemaVersion())
 	}
 	rows, err := d.sql.Query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
 	if err != nil {
@@ -47,6 +51,94 @@ func TestMigrateFromEmpty(t *testing.T) {
 	want := "audit_log,enrollments,items,passkeys,sessions,users"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("tables %s, want %s", got, want)
+	}
+	if got := itemIndexes(t, d); got != "items_expires,items_user_mac,items_user_pinned_id" {
+		t.Fatalf("item indexes %s", got)
+	}
+}
+
+// itemIndexes lists the named indexes of the items table.
+func itemIndexes(t *testing.T, d *DB) string {
+	t.Helper()
+	rows, err := d.sql.Query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'items' AND sql IS NOT NULL ORDER BY name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, n)
+	}
+	return strings.Join(names, ",")
+}
+
+// TestMigrateFromVersion1 opens a database that has only the first
+// migration, with an item in it: the item survives and the list index is
+// replaced.
+func TestMigrateFromVersion1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "beclip.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		ms[0].sql,
+		"PRAGMA user_version = 1",
+		"INSERT INTO users (id, name, created_at, webauthn_handle) VALUES (1, 'u', 0, x'01')",
+		"INSERT INTO items (id, user_id, kind, mime, size, content_mac, content, source, created_at) VALUES ('01JD0000000000000000000000', 1, 'text', 'text/plain', 1, x'aa', x'bb', 'web', 0)",
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+	d, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if got := userVersion(t, d); got != 2 {
+		t.Fatalf("user_version %d", got)
+	}
+	if got := itemIndexes(t, d); got != "items_expires,items_user_mac,items_user_pinned_id" {
+		t.Fatalf("item indexes %s", got)
+	}
+	var id string
+	if err := d.sql.QueryRow("SELECT id FROM items").Scan(&id); err != nil || id != "01JD0000000000000000000000" {
+		t.Fatalf("item %q %v", id, err)
+	}
+}
+
+// TestListWalksTheIndex checks that the list query reads the items after a
+// cursor straight from items_user_pinned_id, without sorting.
+func TestListWalksTheIndex(t *testing.T) {
+	d, _ := openTemp(t)
+	args := append(cursorArgs(&items.Cursor{ID: "01JD0000000000000000000000"}), sql.Named("user", 1), sql.Named("now", 0), sql.Named("limit", 50))
+	rows, err := d.sql.Query("EXPLAIN QUERY PLAN SELECT "+itemCols+" FROM items WHERE "+listOrder+" LIMIT :limit", args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	want := "SEARCH items USING INDEX items_user_pinned_id (user_id=? AND (pinned,id)<(?,?))"
+	if strings.Join(plan, "|") != want {
+		t.Fatalf("plan %q, want %q", plan, want)
 	}
 }
 
@@ -80,19 +172,19 @@ func TestReopenIsNoOp(t *testing.T) {
 	defer d2.Close()
 	var n int
 	d2.sql.QueryRow("SELECT COUNT(*) FROM users").Scan(&n)
-	if n != 1 || userVersion(t, d2) != 1 {
+	if n != 1 || userVersion(t, d2) != SchemaVersion() {
 		t.Fatalf("users %d, user_version %d after reopen", n, userVersion(t, d2))
 	}
 }
 
 func TestNewerSchemaIsRefused(t *testing.T) {
 	d, path := openTemp(t)
-	if _, err := d.sql.Exec("PRAGMA user_version = 2"); err != nil {
+	if _, err := d.sql.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion()+1)); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
 	_, err := Open(context.Background(), path)
-	want := "store: database schema version 2 is newer than this binary's 1"
+	want := fmt.Sprintf("store: database schema version %d is newer than this binary's %d", SchemaVersion()+1, SchemaVersion())
 	if err == nil || err.Error() != want {
 		t.Fatalf("Open = %v, want %q", err, want)
 	}

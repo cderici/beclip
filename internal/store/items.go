@@ -61,20 +61,25 @@ func (r ItemRepo) WithTx(ctx context.Context, fn func(items.TxRepo) error) error
 	return tx.Commit()
 }
 
-// before returns the cursor bound: every valid ULID sorts below "~".
-func before(cursor string) string {
-	if cursor == "" {
-		return "~"
+// listOrder selects the items after a cursor in list order: pinned first,
+// then newest first. The row-value comparison lets SQLite walk the index
+// items_user_pinned_id from the cursor.
+const listOrder = "user_id = :user AND (pinned, id) < (:pinned, :id) AND " + live +
+	" ORDER BY pinned DESC, id DESC"
+
+// cursorArgs returns the bound of a cursor; nil is a bound above every row
+// (pinned is 0 or 1).
+func cursorArgs(after *items.Cursor) []any {
+	if after == nil {
+		return []any{sql.Named("pinned", 2), sql.Named("id", "")}
 	}
-	return cursor
+	return []any{sql.Named("pinned", after.Pinned), sql.Named("id", after.ID)}
 }
 
-func (r ItemRepo) List(ctx context.Context, userID int64, cursor string, limit int, now time.Time) ([]items.Record, error) {
+func (r ItemRepo) List(ctx context.Context, userID int64, after *items.Cursor, limit int, now time.Time) ([]items.Record, error) {
+	args := append(cursorArgs(after), sql.Named("user", userID), sql.Named("now", ms(now)), sql.Named("limit", limit))
 	rows, err := r.db.sql.QueryContext(ctx,
-		"SELECT "+itemCols+" FROM items WHERE user_id = :user AND id < :before AND "+live+
-			" ORDER BY id DESC LIMIT :limit",
-		sql.Named("user", userID), sql.Named("before", before(cursor)),
-		sql.Named("now", ms(now)), sql.Named("limit", limit))
+		"SELECT "+itemCols+" FROM items WHERE "+listOrder+" LIMIT :limit", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -90,11 +95,9 @@ func (r ItemRepo) List(ctx context.Context, userID int64, cursor string, limit i
 	return out, rows.Err()
 }
 
-func (r ItemRepo) Scan(ctx context.Context, userID int64, cursor string, now time.Time, fn func(items.Record) (bool, error)) error {
-	rows, err := r.db.sql.QueryContext(ctx,
-		"SELECT "+itemCols+" FROM items WHERE user_id = :user AND id < :before AND "+live+
-			" ORDER BY id DESC",
-		sql.Named("user", userID), sql.Named("before", before(cursor)), sql.Named("now", ms(now)))
+func (r ItemRepo) Scan(ctx context.Context, userID int64, after *items.Cursor, now time.Time, fn func(items.Record) (bool, error)) error {
+	args := append(cursorArgs(after), sql.Named("user", userID), sql.Named("now", ms(now)))
+	rows, err := r.db.sql.QueryContext(ctx, "SELECT "+itemCols+" FROM items WHERE "+listOrder, args...)
 	if err != nil {
 		return err
 	}
