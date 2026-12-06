@@ -10,6 +10,8 @@ var testAssets = fstest.MapFS{
 	"index.html":              {Data: []byte("<!doctype html><title>BeClip</title>")},
 	"style.css":               {Data: []byte("body{}")},
 	"favicon.svg":             {Data: []byte("<svg/>")},
+	"manifest.webmanifest":    {Data: []byte(`{"name":"BeClip"}`)},
+	"icons/icon-192.png":      {Data: []byte("PNG192")},
 	"fonts/geist-latin.woff2": {Data: []byte("wOF2")},
 	"fonts/OFL-Geist.txt":     {Data: []byte("license")},
 	"dist/app.js":             {Data: []byte("console.log(1)")},
@@ -24,6 +26,8 @@ func TestWebPageFiles(t *testing.T) {
 		{"/app.js", "text/javascript; charset=utf-8", "console.log(1)"},
 		{"/style.css", "text/css; charset=utf-8", "body{}"},
 		{"/favicon.svg", "image/svg+xml", "<svg/>"},
+		{"/manifest.webmanifest", "application/manifest+json", `{"name":"BeClip"}`},
+		{"/icons/icon-192.png", "image/png", "PNG192"},
 	}
 	for _, tc := range cases {
 		res := c.do("GET", tc.path, "", "")
@@ -62,6 +66,15 @@ func TestFonts(t *testing.T) {
 		"/fonts/Geist-Latin.woff2",
 	} {
 		if res := c.do("GET", path, "", ""); res.code != 404 || strings.Contains(res.body, "body{}") || strings.Contains(res.body, "doctype") {
+			t.Errorf("%s: %d %q", path, res.code, res.body)
+		}
+	}
+}
+
+func TestOnlyListedIconsAreServed(t *testing.T) {
+	c := newApp(t).client()
+	for _, path := range []string{"/icons/icon-64.png", "/icons/%2e%2e%2findex.html", "/icons/favicon.svg"} {
+		if res := c.do("GET", path, "", ""); res.code != 404 || strings.Contains(res.body, "doctype") {
 			t.Errorf("%s: %d %q", path, res.code, res.body)
 		}
 	}

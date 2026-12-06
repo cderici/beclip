@@ -125,6 +125,8 @@ var routes = []route{
 	{"GET", "/style.css", public, noLimit, (*srv).styles},
 	{"GET", "/favicon.svg", public, noLimit, (*srv).favicon},
 	{"GET", "/fonts/{name}", public, noLimit, (*srv).font},
+	{"GET", "/manifest.webmanifest", public, noLimit, (*srv).manifest},
+	{"GET", "/icons/{name}", public, noLimit, (*srv).icon},
 }
 
 type srv struct {

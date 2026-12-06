@@ -487,7 +487,8 @@ func TestAdminRevocationAndBackupCommands(t *testing.T) {
 }
 
 // TestPageAssetsAreServed checks that every file the real page refers to
-// (href and src in index.html, url() in style.css) is served by "serve".
+// (href and src in index.html, url() in style.css, the icons in the
+// manifest) is served by "serve".
 func TestPageAssetsAreServed(t *testing.T) {
 	ls := startServe(t)
 	defer ls.waitExit(t)
@@ -506,7 +507,14 @@ func TestPageAssetsAreServed(t *testing.T) {
 	for _, m := range regexp.MustCompile(`url\("(/[^"]*)"\)`).FindAllStringSubmatch(string(css), -1) {
 		paths = append(paths, m[1])
 	}
-	if len(paths) < 9 {
+	manifest, err := fs.ReadFile(web.Files, "manifest.webmanifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`"src": "(/[^"]*)"`).FindAllStringSubmatch(string(manifest), -1) {
+		paths = append(paths, m[1])
+	}
+	if len(paths) < 13 {
 		t.Fatalf("found only %q; the patterns no longer match the page", paths)
 	}
 	for _, p := range paths {

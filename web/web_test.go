@@ -1,6 +1,10 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image/png"
 	"io/fs"
 	"regexp"
 	"strings"
@@ -69,5 +73,58 @@ func TestFontsCarryTheirLicenses(t *testing.T) {
 		if text := read(t, "fonts/"+name); !strings.Contains(text, "SIL Open Font License, Version 1.1") {
 			t.Errorf("%s does not hold the OFL text", name)
 		}
+	}
+}
+
+// TestManifestIsInstallable checks the manifest against Chrome's install
+// criteria (a name, start_url, a standalone display, 192 px and 512 px
+// icons) and that every icon it lists is embedded, is a PNG and has the
+// size it declares.
+func TestManifestIsInstallable(t *testing.T) {
+	if !strings.Contains(read(t, "index.html"), `<link rel="manifest" href="/manifest.webmanifest">`) {
+		t.Error("index.html does not link the manifest")
+	}
+	var m struct {
+		ID                        string `json:"id"`
+		Name                      string `json:"name"`
+		ShortName                 string `json:"short_name"`
+		StartURL                  string `json:"start_url"`
+		Scope                     string `json:"scope"`
+		Display                   string `json:"display"`
+		ThemeColor                string `json:"theme_color"`
+		BackgroundColor           string `json:"background_color"`
+		PreferRelatedApplications *bool  `json:"prefer_related_applications"`
+		Icons                     []struct {
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Type    string `json:"type"`
+			Purpose string `json:"purpose"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal([]byte(read(t, "manifest.webmanifest")), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "/" || m.Name != "BeClip" || m.ShortName != "BeClip" || m.StartURL != "/" || m.Scope != "/" || m.Display != "standalone" ||
+		m.ThemeColor != "#0d1422" || m.BackgroundColor != "#0d1422" || m.PreferRelatedApplications != nil {
+		t.Errorf("manifest fields %+v", m)
+	}
+	var got []string
+	for _, ic := range m.Icons {
+		got = append(got, ic.Sizes+" "+ic.Purpose)
+		if ic.Type != "image/png" || !strings.HasPrefix(ic.Src, "/icons/") {
+			t.Errorf("icon %+v", ic)
+			continue
+		}
+		img, err := png.Decode(bytes.NewReader([]byte(read(t, strings.TrimPrefix(ic.Src, "/")))))
+		if err != nil {
+			t.Errorf("%s: %v", ic.Src, err)
+			continue
+		}
+		if b := img.Bounds(); fmt.Sprintf("%dx%d", b.Dx(), b.Dy()) != ic.Sizes {
+			t.Errorf("%s is %v, declared %s", ic.Src, b, ic.Sizes)
+		}
+	}
+	if strings.Join(got, ",") != "192x192 any,512x512 any,512x512 maskable" {
+		t.Errorf("icons %q", got)
 	}
 }

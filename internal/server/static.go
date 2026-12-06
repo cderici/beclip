@@ -60,3 +60,20 @@ func (s *srv) font(w http.ResponseWriter, r *http.Request) {
 	}
 	s.file(w, "fonts/"+name, "font/woff2", "public, max-age=31536000, immutable")
 }
+
+// manifest serves the web app manifest that lets browsers install BeClip.
+func (s *srv) manifest(w http.ResponseWriter, r *http.Request) {
+	s.asset(w, "manifest.webmanifest", "application/manifest+json")
+}
+
+// icons are the app icons the manifest lists.
+var icons = map[string]bool{"icon-192.png": true, "icon-512.png": true, "icon-maskable-512.png": true}
+
+func (s *srv) icon(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !icons[name] {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	s.asset(w, "icons/"+name, "image/png")
+}
