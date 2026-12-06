@@ -63,32 +63,44 @@ test("a page loaded after a reset started is dropped", async () => {
   const f = new Fake();
   const c = new Controller(f);
   const first = c.reload();
-  f.requests[0]!.resolve({ items: [item("C")], next: "C" });
+  f.requests[0]!.resolve({ items: [item("C")], next: "u.C" });
   await first;
   const more = c.loadMore();
   const again = c.reload();
-  f.requests[2]!.resolve({ items: [item("D"), item("C")], next: "C" });
+  f.requests[2]!.resolve({ items: [item("D"), item("C")], next: "u.C" });
   await again;
   f.requests[1]!.resolve({ items: [item("B"), item("A")], next: null });
-  assert.equal(await more, false);
+  assert.equal(await more, "busy");
   assert.equal(ids(c), "D,C");
-  assert.equal(c.state.next, "C");
+  assert.equal(c.state.next, "u.C");
 });
 
-test("loadMore asks for the page before the cursor, once at a time", async () => {
+test("loadMore asks for the page after the cursor, once at a time", async () => {
   const f = new Fake();
   const c = new Controller(f);
   const r = c.reload();
-  f.requests[0]!.resolve({ items: [item("C")], next: "C" });
+  f.requests[0]!.resolve({ items: [item("C")], next: "u.C" });
   await r;
   const a = c.loadMore();
-  assert.equal(await c.loadMore(), false, "a second call while one runs does nothing");
-  assert.equal(f.requests[1]!.before, "C");
+  assert.equal(await c.loadMore(), "busy", "a second call while one runs does nothing");
+  assert.equal(f.requests[1]!.before, "u.C");
   f.requests[1]!.resolve({ items: [item("B")], next: null });
-  assert.equal(await a, true);
+  assert.equal(await a, "added");
   assert.equal(ids(c), "C,B");
-  assert.equal(await c.loadMore(), false, "nothing left to load");
+  assert.equal(await c.loadMore(), "end", "nothing left to load");
   assert.equal(f.requests.length, 2);
+});
+
+test("a failed page fetch reports the error and says so", async () => {
+  const f = new Fake();
+  const c = new Controller(f);
+  const r = c.reload();
+  f.requests[0]!.resolve({ items: [item("C")], next: "u.C" });
+  await r;
+  const a = c.loadMore();
+  f.requests[1]!.reject(new Error("boom"));
+  assert.equal(await a, "failed");
+  assert.deepEqual(f.errors, ["boom"]);
 });
 
 test("a failed reload reports the error, except a 401", async () => {
@@ -170,7 +182,7 @@ test("loadMore does nothing while a reload runs", async () => {
   f.requests[0]!.resolve({ items: [item("D"), item("C")], next: "C" });
   await first;
   const again = c.reload();
-  assert.equal(await c.loadMore(), false);
+  assert.equal(await c.loadMore(), "busy");
   assert.equal(f.requests.length, 2, "no page was requested with the old cursor");
   f.requests[1]!.resolve({ items: [item("E"), item("D")], next: "D" });
   await again;
@@ -233,4 +245,137 @@ test("the list counts as loaded only once the first page arrives", async () => {
   assert.equal(c.state.loaded, true);
   c.stop();
   assert.equal(c.state.loaded, false);
+});
+
+/** Starts the controller with a first page of [C] and a next page. */
+async function loadedWithMore(f: Fake): Promise<Controller> {
+  const c = new Controller(f);
+  const r = c.reload();
+  f.requests[0]!.resolve({ items: [item("C")], next: "u.C" });
+  await r;
+  return c;
+}
+
+test("fill loads pages while they are wanted and stops at the last one", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => true);
+  f.requests[1]!.resolve({ items: [item("B")], next: "u.B" });
+  await tick();
+  f.requests[2]!.resolve({ items: [item("A")], next: null });
+  await done;
+  assert.equal(ids(c), "C,B,A");
+  assert.equal(f.requests.length, 3);
+});
+
+test("fill stops when the screen no longer wants more", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  let wanted = 1;
+  const done = c.fill(() => wanted-- > 0);
+  f.requests[1]!.resolve({ items: [item("B")], next: "u.B" });
+  await done;
+  assert.equal(f.requests.length, 2);
+});
+
+test("a fill interrupted by a reload goes on after the reload", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => c.state.next !== null);
+  const reload = c.reload(); // e.g. after a stream reconnect
+  f.requests[1]!.resolve({ items: [item("B")], next: null }); // dropped: old cursor
+  await done;
+  assert.equal(f.requests.length, 3, "nothing new while the reload runs");
+  f.requests[2]!.resolve({ items: [item("D"), item("C")], next: "u.C" });
+  await reload;
+  await tick();
+  assert.equal(f.requests[3]?.before, "u.C", "the fill went on with the new cursor");
+  f.requests[3]!.resolve({ items: [item("B")], next: null });
+  await tick();
+  assert.equal(ids(c), "D,C,B");
+});
+
+test("a page fetch dropped by a reload that already finished goes again", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => c.state.next !== null);
+  const reload = c.reload();
+  f.requests[2]!.resolve({ items: [item("D"), item("C")], next: "u.C" });
+  await reload;
+  f.requests[1]!.resolve({ items: [item("B")], next: null }); // ends after the reload
+  await tick();
+  assert.equal(f.requests[3]?.before, "u.C");
+  f.requests[3]!.resolve({ items: [item("B")], next: null });
+  await done;
+  assert.equal(ids(c), "D,C,B");
+});
+
+test("a failed reload still runs the interrupted fill", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => c.state.next !== null);
+  const reload = c.reload();
+  f.requests[1]!.resolve({ items: [item("B")], next: null }); // dropped
+  await done;
+  f.requests[2]!.reject(new Error("down"));
+  await reload;
+  await tick();
+  assert.equal(f.requests[3]?.before, "u.C", "the old list's cursor still holds");
+});
+
+test("a failed page fetch stops the fill without retrying", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => true);
+  f.requests[1]!.reject(new Error("boom"));
+  await done;
+  await tick();
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.errors, ["boom"]);
+});
+
+test("a second fill during a page fetch takes over when it ends", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const first = c.loadMore();
+  await c.fill(() => c.state.next !== null); // busy: waits for the running fetch
+  assert.equal(f.requests.length, 2);
+  f.requests[1]!.resolve({ items: [item("B")], next: "u.B" });
+  await first;
+  await tick();
+  assert.equal(f.requests[2]?.before, "u.B");
+  f.requests[2]!.resolve({ items: [item("A")], next: null });
+  await tick();
+  assert.equal(ids(c), "C,B,A");
+});
+
+test("stop drops an interrupted fill", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => true);
+  const reload = c.reload();
+  f.requests[1]!.resolve({ items: [item("B")], next: null }); // dropped
+  await done;
+  c.stop();
+  f.requests[2]!.resolve({ items: [item("D")], next: "u.D" }); // dropped by stop
+  await reload;
+  // A new session's reload must not revive the old fill.
+  const again = c.reload();
+  f.requests[3]!.resolve({ items: [item("E")], next: "u.E" });
+  await again;
+  await tick();
+  assert.equal(f.requests.length, 4);
+});
+
+test("a reload after a failed page fetch fills the screen again", async () => {
+  const f = new Fake();
+  const c = await loadedWithMore(f);
+  const done = c.fill(() => c.state.next !== null);
+  f.requests[1]!.reject(new Error("502")); // the server restarts
+  await done;
+  const reload = c.reload(); // the stream reconnects
+  f.requests[2]!.resolve({ items: [item("C")], next: "u.C" });
+  await reload;
+  await tick();
+  assert.equal(f.requests[3]?.before, "u.C");
 });

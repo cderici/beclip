@@ -263,12 +263,10 @@ function renderItem(item: Item): HTMLLIElement {
   return li;
 }
 
-/** Loads later pages while the sentinel is on screen. */
-async function fillScreen(): Promise<void> {
+/** True while the sentinel is visible on screen: the list wants more. */
+function sentinelOnScreen(): boolean {
   const sentinel = $("sentinel");
-  while (!sentinel.hidden && sentinel.getBoundingClientRect().top < window.innerHeight) {
-    if (!(await controller.loadMore())) return;
-  }
+  return !sentinel.hidden && sentinel.getBoundingClientRect().top < window.innerHeight;
 }
 
 async function add(text: string): Promise<void> {
@@ -402,7 +400,7 @@ function wire(): void {
   });
 
   new IntersectionObserver((entries) => {
-    if (entries.some((en) => en.isIntersecting)) void fillScreen();
+    if (entries.some((en) => en.isIntersecting)) void controller.fill(sentinelOnScreen);
   }).observe($("sentinel"));
 
   // Relative times and the remaining time of sensitive items.
