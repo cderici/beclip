@@ -50,3 +50,24 @@ func TestBundleIsBuilt(t *testing.T) {
 		t.Error("dist/app.js uses eval, which the CSP forbids")
 	}
 }
+
+// TestFontsCarryTheirLicenses checks that every embedded font family ships
+// with its SIL Open Font License text.
+func TestFontsCarryTheirLicenses(t *testing.T) {
+	fonts, err := fs.Glob(Files, "fonts/*.woff2")
+	if err != nil || len(fonts) != 6 {
+		t.Fatalf("fonts %q %v", fonts, err)
+	}
+	license := map[string]string{"inter": "OFL-Inter.txt", "geist": "OFL-Geist.txt", "jetbrains": "OFL-JetBrainsMono.txt"}
+	for _, f := range fonts {
+		family := strings.SplitN(strings.TrimPrefix(f, "fonts/"), "-", 2)[0]
+		name, ok := license[family]
+		if !ok {
+			t.Errorf("%s: no license known for family %q", f, family)
+			continue
+		}
+		if text := read(t, "fonts/"+name); !strings.Contains(text, "SIL Open Font License, Version 1.1") {
+			t.Errorf("%s does not hold the OFL text", name)
+		}
+	}
+}

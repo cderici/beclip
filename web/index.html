@@ -4,59 +4,88 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0d1422">
   <title>BeClip</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header>
-    <h1>BeClip</h1>
+    <h1 class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" aria-hidden="true">
+        <path d="M12 2.5 20.2 7.25v9.5L12 21.5 3.8 16.75v-9.5Z" stroke="#55cfe8"/>
+        <path d="M12 7.5 16 9.8v4.4L12 16.5 8 14.2V9.8Z" stroke="#ff7a33"/>
+      </svg>
+      BeClip
+    </h1>
+    <span class="spacer"></span>
+    <div id="signed-in" class="signed-in" hidden>
+      <span id="status" class="status down"><i></i><span id="status-text">Connecting</span></span>
+      <div class="menu-wrap">
+        <button type="button" class="icon" id="menu-button" aria-label="Menu" aria-expanded="false" aria-controls="menu">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+        </button>
+        <div class="menu" id="menu" hidden>
+          <button type="button" id="add-device">Add device</button>
+          <button type="button" id="clear" class="danger">Clear unpinned</button>
+          <button type="button" id="logout">Log out</button>
+        </div>
+      </div>
+    </div>
   </header>
 
   <main>
     <section id="view-login" hidden>
-      <p>Sign in to see your clipboard.</p>
-      <button type="button" id="login-button">Sign in with passkey</button>
+      <div class="panel login lit">
+        <h2>BeClip</h2>
+        <p>Your clipboard, on every device.</p>
+        <button type="button" id="login-button" class="primary">Sign in with passkey</button>
+      </div>
     </section>
 
     <section id="view-enroll" hidden>
-      <form id="enroll-form">
+      <form id="enroll-form" class="panel login lit">
+        <h2>Add this device</h2>
         <p>Register a passkey on this device.</p>
         <label for="enroll-label">Device name</label>
         <input id="enroll-label" name="label" maxlength="64" required autocomplete="off" placeholder="e.g. phone">
-        <button type="submit">Register</button>
+        <button type="submit" class="primary">Register</button>
       </form>
     </section>
 
     <section id="view-main" hidden>
-      <div class="toolbar">
-        <input id="search" type="search" placeholder="Search" autocomplete="off" aria-label="Search">
-        <button type="button" id="add-device">Add device</button>
-        <button type="button" id="clear">Clear</button>
-        <button type="button" id="logout">Log out</button>
-      </div>
-
-      <div id="device-panel" class="panel" hidden>
+      <div id="device-panel" class="panel device" hidden>
         <p>Open this link on the new device before <span id="device-expiry"></span>. It works once.</p>
         <code id="device-link"></code>
         <button type="button" id="device-close">Close</button>
       </div>
 
-      <form id="add-form" class="add">
-        <textarea id="add-text" rows="2" placeholder="Paste anywhere on the page, or type here" aria-label="New item"></textarea>
-        <button type="submit">Add</button>
+      <label class="panel search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search" type="search" placeholder="Search" autocomplete="off" aria-label="Search">
+      </label>
+
+      <form id="add-form" class="panel add lit">
+        <textarea id="add-text" rows="1" placeholder="Paste anywhere, or type here" aria-label="New item"></textarea>
+        <button type="submit" class="primary">Add</button>
       </form>
 
+      <p id="loading" class="empty">Loading…</p>
       <p id="empty" class="empty" hidden>Nothing here yet. Paste something.</p>
       <section id="pinned-section" hidden>
         <h2 class="label">Pinned</h2>
-        <ul id="pinned"></ul>
+        <ul id="pinned" class="list"></ul>
       </section>
-      <ul id="items"></ul>
-      <div id="sentinel" hidden>Loading…</div>
+      <section id="items-section" hidden>
+        <h2 class="label">Clipboard</h2>
+        <ul id="items" class="list"></ul>
+      </section>
+      <div id="sentinel" class="empty" hidden>Loading…</div>
     </section>
   </main>
 
   <div id="toast" role="status" hidden></div>
+  <div id="announce" class="visually-hidden" role="status"></div>
 </body>
 </html>

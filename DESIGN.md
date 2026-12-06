@@ -97,7 +97,8 @@ The list puts pinned items first, so `beclip pull` (M2, "the newest item") needs
   - Text up to 64 KB is inlined in the list response, so `navigator.clipboard.writeText()` runs synchronously inside the click.
   - Larger text and images use `new ClipboardItem({type: fetchPromise})`. Safari accepts a promise here.
   - Images are copied as `image/png`, the only image type that browsers write reliably. Other file kinds are downloaded, not copied.
-- Live updates arrive over SSE, so every open tab sees new items instantly.
+- Live updates arrive over SSE, so every open tab sees new items instantly. The header shows whether the stream is live.
+- **Look:** dark only: deep navy panels with orange marks and cyan light; long items are clamped behind "Show more", sensitive items are blurred until tapped. The fonts (Inter, Geist, JetBrains Mono, under the SIL Open Font License) are served by BeClip itself.
 - A PWA manifest with `share_target` lets Android share text and images straight into BeClip. On iOS, a documented Shortcut POSTs with a push token.
 
 ## Security

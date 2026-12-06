@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/descope/virtualwebauthn"
 
 	"github.com/cderici/beclip/internal/clock"
+	"github.com/cderici/beclip/web"
 )
 
 // testEnv returns a valid environment with a key file and data dir under t.TempDir.
@@ -479,6 +482,42 @@ func TestAdminRevocationAndBackupCommands(t *testing.T) {
 	} {
 		if code, _, errOut := runAdmin(args...); code != 2 || !strings.Contains(errOut, "usage: beclip <command>") {
 			t.Errorf("args %q: code %d, stderr %q", args, code, errOut)
+		}
+	}
+}
+
+// TestPageAssetsAreServed checks that every file the real page refers to
+// (href and src in index.html, url() in style.css) is served by "serve".
+func TestPageAssetsAreServed(t *testing.T) {
+	ls := startServe(t)
+	defer ls.waitExit(t)
+	html, err := fs.ReadFile(web.Files, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := fs.ReadFile(web.Files, "style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, m := range regexp.MustCompile(`(?:href|src)="(/[^"]*)"`).FindAllStringSubmatch(string(html), -1) {
+		paths = append(paths, m[1])
+	}
+	for _, m := range regexp.MustCompile(`url\("(/[^"]*)"\)`).FindAllStringSubmatch(string(css), -1) {
+		paths = append(paths, m[1])
+	}
+	if len(paths) < 9 {
+		t.Fatalf("found only %q; the patterns no longer match the page", paths)
+	}
+	for _, p := range paths {
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", ls.port, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || len(body) == 0 {
+			t.Errorf("%s: %d, %d bytes", p, resp.StatusCode, len(body))
 		}
 	}
 }

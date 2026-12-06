@@ -1,7 +1,7 @@
 // The live event stream. EventSource reconnects by itself after a dropped
-// connection, but gives up for good on any non-200 answer (a 401 after
-// logout, or a 502 while the server restarts). onClosed reports that, and
-// the controller decides whether to reconnect.
+// connection (onReconnecting reports that), but gives up for good on any
+// non-200 answer (a 401 after logout, or a 502 while the server restarts).
+// onClosed reports that, and the controller decides whether to reconnect.
 
 import type { ItemEvent } from "./list";
 
@@ -9,6 +9,8 @@ export interface StreamHandlers {
   /** The stream is (re)connected: reload the list. */
   onOpen(): void;
   onEvent(ev: ItemEvent): void;
+  /** The connection dropped; EventSource is retrying by itself. */
+  onReconnecting(): void;
   /** The server refused the stream. */
   onClosed(): void;
 }
@@ -40,6 +42,7 @@ export function openStream(h: StreamHandlers): EventSource {
   }
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) h.onClosed();
+    else if (es.readyState === EventSource.CONNECTING) h.onReconnecting();
   };
   return es;
 }

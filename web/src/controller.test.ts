@@ -193,3 +193,44 @@ test("stop during a reload drops the held events", async () => {
   await tick();
   assert.equal(ids(c), "", "a reload that finishes after stop changes nothing");
 });
+
+test("the stream status follows opens, drops and refusals", async () => {
+  const f = new Fake();
+  const c = new Controller(f);
+  const seen: string[] = [];
+  const record = () => seen.push(c.status);
+  record();
+  c.start();
+  f.streams[0]!.handlers.onOpen();
+  record();
+  const before = f.changes;
+  f.streams[0]!.handlers.onReconnecting(); // EventSource retries by itself
+  record();
+  assert.equal(f.changes, before + 1, "a status change renders");
+  f.streams[0]!.handlers.onOpen();
+  record();
+  f.streams[0]!.handlers.onClosed(); // the server refused the stream
+  record();
+  f.requests.at(-1)!.resolve({ items: [], next: null });
+  await tick();
+  f.timers.at(-1)!.f();
+  f.streams[1]!.handlers.onOpen();
+  record();
+  c.stop();
+  record();
+  assert.deepEqual(seen, ["connecting", "live", "reconnecting", "live", "reconnecting", "live", "connecting"]);
+});
+
+test("the list counts as loaded only once the first page arrives", async () => {
+  const f = new Fake();
+  const c = new Controller(f);
+  c.start();
+  f.streams[0]!.handlers.onOpen();
+  assert.equal(c.status, "live");
+  assert.equal(c.state.loaded, false, "the stream is open but the page is still on its way");
+  f.requests[0]!.resolve({ items: [item("A")], next: null });
+  await tick();
+  assert.equal(c.state.loaded, true);
+  c.stop();
+  assert.equal(c.state.loaded, false);
+});

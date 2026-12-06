@@ -255,3 +255,18 @@ test("clear forgets the list and every held event", () => {
   s.finishReset([], null);
   assert.equal(ids(s), "", "nothing held survives clear");
 });
+
+test("loaded tells a list still loading from an empty one", () => {
+  const s = new ListState();
+  assert.equal(s.loaded, false);
+  s.beginReset();
+  s.cancelReset();
+  assert.equal(s.loaded, false, "a failed first load is not a loaded list");
+  s.beginReset();
+  s.finishReset([], null);
+  assert.equal(s.loaded, true);
+  s.beginReset();
+  assert.equal(s.loaded, true, "a reload keeps showing the loaded list");
+  s.clear();
+  assert.equal(s.loaded, false);
+});

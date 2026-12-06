@@ -27,8 +27,13 @@ export function reconnectDelay(failures: number): number {
   return Math.min(30_000, 1000 * 2 ** Math.min(failures, 5));
 }
 
+/** The live stream as the header shows it. */
+export type StreamStatus = "connecting" | "live" | "reconnecting";
+
 export class Controller {
   readonly state = new ListState();
+  /** "connecting" until the first open, "reconnecting" while it is down. */
+  status: StreamStatus = "connecting";
   private query = "";
   /** Increases with every reload; results of older ones are dropped. */
   private generation = 0;
@@ -43,6 +48,7 @@ export class Controller {
   start(): void {
     this.running = true;
     this.failures = 0;
+    this.status = "connecting";
     this.connect();
   }
 
@@ -53,6 +59,7 @@ export class Controller {
     this.stream = null;
     this.generation++;
     this.state.clear();
+    this.status = "connecting";
     this.deps.changed();
   }
 
@@ -62,14 +69,17 @@ export class Controller {
     this.stream = this.deps.openStream({
       onOpen: () => {
         this.failures = 0;
+        this.setStatus("live");
         void this.reload();
       },
       onEvent: (ev) => {
         this.state.apply(ev);
         this.deps.changed();
       },
+      onReconnecting: () => this.setStatus("reconnecting"),
       onClosed: () => {
         this.stream = null;
+        this.setStatus("reconnecting");
         // A 401 means the session is gone: the API layer then switches to
         // the sign-in view and stop() ends this. Any other outcome, even
         // another failure (for example a 502 while the server restarts),
@@ -82,6 +92,12 @@ export class Controller {
         );
       },
     });
+  }
+
+  private setStatus(s: StreamStatus): void {
+    if (this.status === s) return;
+    this.status = s;
+    this.deps.changed();
   }
 
   private retry(): void {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseEvent } from "./events";
-import { relativeExpiry } from "./time";
+import { expiresIn, relativeTime } from "./time";
 import { assertionJSON, attestationJSON, b64urlToBuffer, bufferToB64url, creationOptions, requestOptions } from "./webauthn";
 
 test("base64url round trip, including padding lengths and URL characters", () => {
@@ -49,10 +49,40 @@ test("event parsing", () => {
 
 test("remaining time", () => {
   const now = Date.parse("2026-11-23T12:00:00.000Z");
-  assert.equal(relativeExpiry("2026-11-23T12:15:00.000Z", now), "expires in 15 min");
-  assert.equal(relativeExpiry("2026-11-23T12:00:40.000Z", now), "expires in 40 s");
-  assert.equal(relativeExpiry("2026-11-23T12:00:00.000Z", now), "expired");
-  assert.equal(relativeExpiry("garbage", now), "");
+  assert.equal(expiresIn("2026-11-23T12:15:00.000Z", now), "15 min left");
+  assert.equal(expiresIn("2026-11-23T12:14:00.001Z", now), "15 min left");
+  assert.equal(expiresIn("2026-11-23T12:01:00.000Z", now), "1 min left");
+  assert.equal(expiresIn("2026-11-23T12:00:40.000Z", now), "40 s left");
+  assert.equal(expiresIn("2026-11-23T12:00:00.000Z", now), "expired");
+  assert.equal(expiresIn("garbage", now), "");
+});
+
+test("relative times round down, then follow the calendar", () => {
+  // Monday, Nov 23 2026, 09:00 local time.
+  const now = new Date(2026, 10, 23, 9, 0).getTime();
+  const at = (d: Date) => relativeTime(d.toISOString(), now);
+  const ago = (ms: number) => at(new Date(now - ms));
+  const s = 1000, min = 60 * s, h = 60 * min;
+  assert.equal(ago(0), "just now");
+  assert.equal(ago(59 * s), "just now");
+  assert.equal(ago(60 * s), "1 min ago");
+  assert.equal(ago(59 * min + 59 * s), "59 min ago");
+  assert.equal(ago(60 * min), "1 h ago");
+  assert.equal(ago(23 * h + 59 * min), "23 h ago");
+  assert.equal(ago(-5 * min), "just now", "a time in the future");
+  assert.equal(relativeTime("garbage", now), "");
+  // Sunday is yesterday, whatever the hour.
+  assert.equal(at(new Date(2026, 10, 22, 8, 0)), "yesterday", "Sunday 08:00, 25 h ago");
+  assert.equal(at(new Date(2026, 10, 22, 0, 0)), "yesterday", "Sunday 00:00, 33 h ago");
+  // Saturday is two days ago, even when less than 48 h ago.
+  const dateOf = (d: Date) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const saturday = new Date(2026, 10, 21, 10, 0);
+  assert.equal(at(saturday), dateOf(saturday), "Saturday 10:00, 47 h ago");
+  assert.equal(at(new Date(2026, 10, 21, 9, 0)), dateOf(new Date(2026, 10, 21, 9, 0)), "exactly 48 h ago");
+  assert.ok(!at(saturday).includes("2026"), at(saturday));
+  const lastYear = new Date(2025, 10, 21, 10, 0);
+  assert.equal(at(lastYear), lastYear.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }));
+  assert.ok(at(lastYear).includes("2025"), at(lastYear));
 });
 
 const bytes = (...b: number[]) => new Uint8Array(b).buffer;
@@ -86,4 +116,17 @@ test("assertionJSON is the shape the server parses", () => {
   });
   const noHandle = { ...cred, response: { ...cred.response, userHandle: null } } as unknown as PublicKeyCredential;
   assert.equal((assertionJSON(noHandle).response as Record<string, unknown>).userHandle, undefined);
+});
+
+test("on a 25-hour day, 24 h ago can still be today", () => {
+  // America/Denver leaves summer time on Nov 1 2026, so that day has 25 hours.
+  const tz = process.env.TZ;
+  process.env.TZ = "America/Denver";
+  try {
+    const now = new Date(2026, 10, 1, 23, 30).getTime();
+    assert.equal(relativeTime(new Date(2026, 10, 1, 0, 10).toISOString(), now), "24 h ago");
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
 });

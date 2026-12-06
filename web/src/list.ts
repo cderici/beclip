@@ -47,6 +47,11 @@ export class ListState {
    * ignored until the next search.
    */
   searching = false;
+  /**
+   * False until the first page arrives (and again after clear), so the
+   * page can tell "still loading" from "empty".
+   */
+  loaded = false;
 
   private resetting = false;
   private held: ItemEvent[] = [];
@@ -73,6 +78,7 @@ export class ListState {
     this.items = [...page].sort(cmp);
     this.next = next;
     this.boundary = page[page.length - 1] ?? null;
+    this.loaded = true;
     this.releaseHeld();
   }
 
@@ -86,6 +92,7 @@ export class ListState {
     this.items = [];
     this.next = null;
     this.boundary = null;
+    this.loaded = false;
     this.resetting = false;
     this.held = [];
     this.paging = false;

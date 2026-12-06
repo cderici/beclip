@@ -7,9 +7,12 @@ import (
 )
 
 var testAssets = fstest.MapFS{
-	"index.html":  {Data: []byte("<!doctype html><title>BeClip</title>")},
-	"style.css":   {Data: []byte("body{}")},
-	"dist/app.js": {Data: []byte("console.log(1)")},
+	"index.html":              {Data: []byte("<!doctype html><title>BeClip</title>")},
+	"style.css":               {Data: []byte("body{}")},
+	"favicon.svg":             {Data: []byte("<svg/>")},
+	"fonts/geist-latin.woff2": {Data: []byte("wOF2")},
+	"fonts/OFL-Geist.txt":     {Data: []byte("license")},
+	"dist/app.js":             {Data: []byte("console.log(1)")},
 }
 
 func TestWebPageFiles(t *testing.T) {
@@ -20,6 +23,7 @@ func TestWebPageFiles(t *testing.T) {
 		{"/enroll", "text/html; charset=utf-8", "<!doctype html><title>BeClip</title>"},
 		{"/app.js", "text/javascript; charset=utf-8", "console.log(1)"},
 		{"/style.css", "text/css; charset=utf-8", "body{}"},
+		{"/favicon.svg", "image/svg+xml", "<svg/>"},
 	}
 	for _, tc := range cases {
 		res := c.do("GET", tc.path, "", "")
@@ -39,5 +43,26 @@ func TestMissingBundleIs500(t *testing.T) {
 	res := a.client().do("GET", "/app.js", "", "")
 	if res.code != 500 || !strings.Contains(a.logs.String(), `"msg":"web page file missing","file":"dist/app.js"`) {
 		t.Fatalf("%d, logs %s", res.code, a.logs.String())
+	}
+}
+
+func TestFonts(t *testing.T) {
+	c := newApp(t).client()
+	res := c.do("GET", "/fonts/geist-latin.woff2", "", "")
+	if res.code != 200 || res.body != "wOF2" || res.header.Get("Content-Type") != "font/woff2" ||
+		res.header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("font: %d %q %v", res.code, res.body, res.header)
+	}
+	// Only existing .woff2 files under fonts/ are served.
+	for _, path := range []string{
+		"/fonts/missing.woff2",
+		"/fonts/OFL-Geist.txt",
+		"/fonts/%2e%2e%2fstyle.css",
+		"/fonts/..%2findex.html",
+		"/fonts/Geist-Latin.woff2",
+	} {
+		if res := c.do("GET", path, "", ""); res.code != 404 || strings.Contains(res.body, "body{}") || strings.Contains(res.body, "doctype") {
+			t.Errorf("%s: %d %q", path, res.code, res.body)
+		}
 	}
 }
