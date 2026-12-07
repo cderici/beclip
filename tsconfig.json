@@ -12,5 +12,5 @@
     "isolatedModules": true
   },
   "include": ["web/src"],
-  "exclude": ["web/src/*.test.ts"]
+  "exclude": ["web/src/*.test.ts", "web/src/sw.ts"]
 }

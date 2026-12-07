@@ -15,6 +15,7 @@ var testAssets = fstest.MapFS{
 	"fonts/geist-latin.woff2": {Data: []byte("wOF2")},
 	"fonts/OFL-Geist.txt":     {Data: []byte("license")},
 	"dist/app.js":             {Data: []byte("console.log(1)")},
+	"dist/sw.js":              {Data: []byte("self.onfetch=null")},
 }
 
 func TestWebPageFiles(t *testing.T) {
@@ -26,6 +27,7 @@ func TestWebPageFiles(t *testing.T) {
 		{"/app.js", "text/javascript; charset=utf-8", "console.log(1)"},
 		{"/style.css", "text/css; charset=utf-8", "body{}"},
 		{"/favicon.svg", "image/svg+xml", "<svg/>"},
+		{"/sw.js", "text/javascript; charset=utf-8", "self.onfetch=null"},
 		{"/manifest.webmanifest", "application/manifest+json", `{"name":"BeClip"}`},
 		{"/icons/icon-192.png", "image/png", "PNG192"},
 	}
@@ -77,5 +79,24 @@ func TestOnlyListedIconsAreServed(t *testing.T) {
 		if res := c.do("GET", path, "", ""); res.code != 404 || strings.Contains(res.body, "doctype") {
 			t.Errorf("%s: %d %q", path, res.code, res.body)
 		}
+	}
+}
+
+// TestShareFallback checks the answer to a share no service worker caught:
+// with no Origin and no session, any body is read and dropped, and the app
+// is sent to its page with a message.
+func TestShareFallback(t *testing.T) {
+	a := newApp(t)
+	anon := a.client()
+	anon.origin = ""
+	// The test app's drain limit is 1 MiB + 64 KiB; 2 MiB is past it.
+	for _, body := range []string{"", strings.Repeat("x", 2<<20)} {
+		res := anon.do("POST", "/share", "multipart/form-data; boundary=B", body)
+		if res.code != 303 || res.header.Get("Location") != "/?share=failed" {
+			t.Errorf("%d-byte body: %d %v", len(body), res.code, res.header)
+		}
+	}
+	if list := decode[listResp](t, a.loggedIn().do("GET", "/api/items", "", "").body); len(list.Items) != 0 {
+		t.Fatalf("the fallback stored something: %+v", list.Items)
 	}
 }

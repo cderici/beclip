@@ -132,11 +132,17 @@ func TestAddDeviceLink(t *testing.T) {
 
 // TestRouteAccessRules walks the routing table: every session route
 // refuses a request without a session, and every changing route refuses a
-// missing or foreign Origin.
+// missing or foreign Origin, except the share fallback, which changes
+// nothing and is the only route without the check.
 func TestRouteAccessRules(t *testing.T) {
 	a := newApp(t)
 	logged := a.loggedIn()
+	var exempt []string
 	for _, rt := range routes {
+		if rt.access == anyOrigin {
+			exempt = append(exempt, rt.method+" "+rt.pattern)
+			continue
+		}
 		path := strings.ReplaceAll(strings.ReplaceAll(rt.pattern, "{id}", "01J00000000000000000000000"), "{$}", "")
 		if rt.access == session {
 			anon := a.client()
@@ -153,6 +159,9 @@ func TestRouteAccessRules(t *testing.T) {
 			}
 			logged.origin = testOrigin
 		}
+	}
+	if len(exempt) != 1 || exempt[0] != "POST /share" {
+		t.Fatalf("routes without the Origin check: %v, want only POST /share", exempt)
 	}
 }
 

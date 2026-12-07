@@ -514,7 +514,9 @@ func TestPageAssetsAreServed(t *testing.T) {
 	for _, m := range regexp.MustCompile(`"src": "(/[^"]*)"`).FindAllStringSubmatch(string(manifest), -1) {
 		paths = append(paths, m[1])
 	}
-	if len(paths) < 13 {
+	// The page registers the service worker from script, not from a link.
+	paths = append(paths, "/sw.js")
+	if len(paths) < 14 {
 		t.Fatalf("found only %q; the patterns no longer match the page", paths)
 	}
 	for _, p := range paths {

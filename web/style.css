@@ -299,6 +299,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .login { display: grid; gap: 14px; justify-items: center; margin-top: 18vh; padding: 28px 22px; text-align: center; }
 .login h2 { margin: 0; font: 600 1.4rem/1.2 var(--f-head); }
 .login p { margin: 0; color: var(--muted); }
+.login p.note { color: var(--glow); }
 .login label { justify-self: start; font-size: .85rem; color: var(--muted); }
 .login input { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); }
 .login button { min-width: 15rem; min-height: 48px; }

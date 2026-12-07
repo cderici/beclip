@@ -1,13 +1,15 @@
 // Package web holds the BeClip web page: index.html, style.css, the logo
 // favicon.svg, the fonts, the app manifest and its icons, and the bundled
-// script dist/app.js, which "make build" produces from src/.
+// scripts dist/app.js and dist/sw.js (the service worker that receives
+// shares), which "make build" produces from src/.
 package web
 
 import "embed"
 
 // Files holds index.html, style.css, favicon.svg, manifest.webmanifest,
-// icons/ (the app icons), fonts/ (the woff2 files and their licenses) and
-// dist/app.js (dist/ holds only a placeholder until the bundle is built).
+// icons/ (the app icons), fonts/ (the woff2 files and their licenses),
+// dist/app.js and dist/sw.js (dist/ holds only a placeholder until the
+// bundles are built).
 // Browsers keep font files for a year, so a changed font goes in under a
 // new file name.
 //

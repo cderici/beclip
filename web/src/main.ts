@@ -7,6 +7,8 @@ import { browserClipboardEnv, copyItem, rawURL } from "./copy";
 import { openStream } from "./events";
 import type { Item } from "./list";
 import { linkify } from "./links";
+import { hasPendingShare, pendingShares, shareCacheName } from "./share";
+import { summary, uploadShares } from "./shareupload";
 import { moves } from "./reconcile";
 import { expiresIn, formatSize, relativeTime } from "./time";
 
@@ -22,6 +24,52 @@ function show(view: keyof typeof views): void {
   for (const [name, el] of Object.entries(views)) el.hidden = name !== view;
   $("signed-in").hidden = view !== "main";
   closeMenu(false);
+  if (view === "login") void showShareWaiting();
+}
+
+// ---- Shares from other apps ------------------------------------------
+
+/** The share cache, or null where Cache Storage is missing or refused. */
+async function shareCache(): Promise<Cache | null> {
+  try {
+    return "caches" in window ? await caches.open(shareCacheName) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function showShareWaiting(): Promise<void> {
+  const cache = await shareCache();
+  $("share-waiting").hidden = !(cache !== null && (await hasPendingShare(cache).catch(() => false)));
+}
+
+let sharing = false;
+
+/** Uploads the shares the service worker kept, oldest first. */
+async function takePendingShares(): Promise<void> {
+  if (sharing) return;
+  sharing = true;
+  try {
+    const cache = await shareCache();
+    if (cache === null) return;
+    const pendings = await pendingShares(cache);
+    if (pendings.length === 0) return;
+    const result = await uploadShares(pendings, {
+      createItem: (text) => api.createItem(text),
+      createFile: (part) => {
+        if (part.body.size > 1024 * 1024) toast(`Uploading ${part.name}…`);
+        return api.createFile(new File([part.body], part.name, { type: part.type }));
+      },
+      report: toast,
+      statusOf: (e) => (e instanceof api.HTTPError ? e.status : undefined),
+    });
+    const message = summary(result);
+    if (message !== null) toast(message);
+  } catch {
+    // Cache Storage failed; the share stays for the next start.
+  } finally {
+    sharing = false;
+  }
 }
 
 let toastTimer = 0;
@@ -373,6 +421,7 @@ async function add(text: string): Promise<void> {
 function startMain(): void {
   show("main");
   controller.start();
+  void takePendingShares();
 }
 
 function stopMain(): void {
@@ -567,6 +616,13 @@ function checkSession(): void {
 
 function start(): void {
   wire();
+  // The worker sees only /share: it keeps shares from other apps for this page.
+  navigator.serviceWorker?.register("/sw.js", { scope: "/share" }).catch(() => {});
+  const share = new URLSearchParams(location.search).get("share");
+  if (share !== null) {
+    history.replaceState(null, "", "/");
+    if (share === "failed") toast("The share didn't arrive. Try sharing again.");
+  }
   if (enrollToken()) {
     show("enroll");
     return;

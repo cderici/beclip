@@ -44,6 +44,9 @@ func TestPageFitsTheCSP(t *testing.T) {
 // TestBundleIsBuilt checks that the embedded bundle exists and is the
 // page script, so a binary never ships without it.
 func TestBundleIsBuilt(t *testing.T) {
+	if sw := read(t, "dist/sw.js"); !strings.Contains(sw, "/share") || !strings.Contains(sw, "beclip-share") {
+		t.Error("dist/sw.js is not the share worker")
+	}
 	js := read(t, "dist/app.js")
 	for _, want := range []string{"/api/events", "/auth/webauthn/login/begin", "ClipboardItem"} {
 		if !strings.Contains(js, want) {
@@ -94,7 +97,17 @@ func TestManifestIsInstallable(t *testing.T) {
 		ThemeColor                string `json:"theme_color"`
 		BackgroundColor           string `json:"background_color"`
 		PreferRelatedApplications *bool  `json:"prefer_related_applications"`
-		Icons                     []struct {
+		ShareTarget               struct {
+			Action, Method, Enctype string
+			Params                  struct {
+				Title, Text, URL string
+				Files            []struct {
+					Name   string
+					Accept []string
+				}
+			}
+		} `json:"share_target"`
+		Icons []struct {
 			Src     string `json:"src"`
 			Sizes   string `json:"sizes"`
 			Type    string `json:"type"`
@@ -126,5 +139,13 @@ func TestManifestIsInstallable(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "192x192 any,512x512 any,512x512 maskable" {
 		t.Errorf("icons %q", got)
+	}
+	// Android shares go to /share as a multipart POST: title, text, url and
+	// any files in the part "file" (the service worker reads exactly these).
+	st := m.ShareTarget
+	if st.Action != "/share" || st.Method != "POST" || st.Enctype != "multipart/form-data" ||
+		st.Params.Title != "title" || st.Params.Text != "text" || st.Params.URL != "url" ||
+		len(st.Params.Files) != 1 || st.Params.Files[0].Name != "file" || strings.Join(st.Params.Files[0].Accept, ",") != "*/*" {
+		t.Errorf("share_target %+v", st)
 	}
 }

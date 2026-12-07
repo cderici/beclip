@@ -23,7 +23,7 @@ async function clipboardText(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, sign in again, images, files and links", async ({ browser }) => {
+test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, sign in again, images, files, links and shares", async ({ browser }) => {
   expect(enrollLink, "ENROLL_LINK must be set").toContain("/enroll#t=");
   const context = await browser.newContext();
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -291,4 +291,69 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(other.locator("#items .file .name", { hasText: "second-small.txt" })).toBeVisible();
   const order = await other.locator("#items .file .name").allTextContents();
   expect(order.indexOf("second-small.txt")).toBeLessThan(order.indexOf("first-big.bin"));
+
+  // Shares from other apps arrive as a multipart POST to /share, which the
+  // service worker keeps for the page to upload.
+  await expect
+    .poll(() => first.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.active?.state))
+    .toBe("activated");
+  await share(first, { title: "Shared title", text: "see https://example.org/a" }, [
+    { name: "Grüße.txt", type: "text/plain", body: "grüße" },
+    { name: "two.txt", type: "text/plain", body: "two" },
+  ]);
+  await expect(first.locator("#toast")).toHaveText("Added from share");
+  expect(new URL(first.url()).search).toBe("");
+  await expect(other.locator("#items .item .text", { hasText: "Shared title" })).toHaveText("Shared title\nsee https://example.org/a");
+  const shared = await other.locator("#items .file .name").allTextContents();
+  expect(shared.indexOf("two.txt")).toBeGreaterThanOrEqual(0);
+  expect(shared.indexOf("two.txt")).toBeLessThan(shared.indexOf("Grüße.txt"));
+
+  // A share made while signed out waits and is added after sign-in.
+  await first.getByRole("button", { name: "Menu" }).click();
+  await first.getByRole("button", { name: "Log out" }).click();
+  await expect(first.locator("#view-login")).toBeVisible();
+  await share(first, { text: "shared while signed out" }, []);
+  await expect(first.locator("#share-waiting")).toBeVisible();
+  await expect(first.locator("#toast")).toBeHidden(); // the earlier toast is gone
+  await first.getByRole("button", { name: "Sign in with passkey" }).click();
+  await expect(first.locator("#toast")).toBeVisible();
+  await expect(first.locator("#toast")).toHaveText("Added from share");
+  await expect(first.locator("#items .item .text", { hasText: "shared while signed out" })).toBeVisible();
+
+  // With no service worker, the server answers and the page says so.
+  await first.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.unregister());
+  await share(first, { text: "lost" }, []);
+  await expect(first.locator("#toast")).toHaveText("The share didn't arrive. Try sharing again.");
 });
+
+/** Submits a share form to /share, as Android's share sheet does. */
+async function share(page: Page, fields: Record<string, string>, files: { name: string; type: string; body: string }[]): Promise<void> {
+  await page.evaluate(
+    ({ fields, files }) => {
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = "/share";
+      form.enctype = "multipart/form-data";
+      for (const [name, value] of Object.entries(fields)) {
+        const input = document.createElement("input");
+        input.name = name;
+        input.value = value;
+        form.append(input);
+      }
+      const input = document.createElement("input");
+      input.type = "file";
+      input.name = "file";
+      input.multiple = true;
+      const dt = new DataTransfer();
+      for (const f of files) dt.items.add(new File([f.body], f.name, { type: f.type }));
+      input.files = dt.files;
+      form.append(input);
+      document.body.append(form);
+      form.submit();
+    },
+    { fields, files },
+  );
+  // The share lands on /?share=…, which the page then rewrites to "/".
+  await page.waitForURL((url) => url.searchParams.has("share"), { waitUntil: "commit" });
+  await page.waitForURL((url) => url.pathname === "/" && url.search === "");
+}

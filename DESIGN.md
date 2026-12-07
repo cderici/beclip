@@ -71,7 +71,8 @@ PATCH  /api/items/{id}                   {pinned, sensitive}
 DELETE /api/items/{id}
 DELETE /api/items                        clear all unpinned
 GET    /api/events                       SSE: item.created / item.updated / item.deleted (ids)
-POST   /share                            Web Share Target (PWA, Android)
+POST   /share                            Web Share Target (Android): the service worker answers it; the server only redirects when no worker is active
+GET    /sw.js                            the service worker
 POST   /api/enrollments                  one-time link for a new device
 POST   /auth/webauthn/{register,login}/{begin,finish}
 POST   /auth/logout
@@ -94,7 +95,8 @@ GET    /healthz   /readyz
   - Images are copied as `image/png`, the only image type that browsers write reliably; other image types are converted in the browser first. Other file kinds are downloaded, not copied.
 - Live updates arrive over SSE, so every open tab sees new items instantly. The header shows whether the stream is live.
 - **Look:** dark only: deep navy panels with orange marks and cyan light; long items are clamped behind "Show more", sensitive items are blurred until tapped. The fonts (Inter, Geist, JetBrains Mono, under the SIL Open Font License) are served by BeClip itself.
-- A web app manifest with icons makes BeClip installable from the browser's menu (Chrome needs no service worker for that; its automatic install prompt does, and BeClip does nothing offline anyway). In M2 the manifest gains `share_target`, so Android can share text and images straight into BeClip.
+- A web app manifest with icons makes BeClip installable from the browser's menu (Chrome needs no service worker for that; its automatic install prompt does, and BeClip does nothing offline anyway).
+- **Sharing from Android:** the manifest's `share_target` puts BeClip in the share sheet for text, links, images and any file. A service worker scoped to `/share` keeps each share in Cache Storage and sends the app to its page, which uploads it with the user's session; this way the share needs no cookie on Android's request. The worker controls no page and caches nothing else. A share made while signed out waits and is added after sign-in; a share interrupted mid-upload resumes on the next start, and only an item the server refuses is dropped, with a message.
 
 ## Security
 

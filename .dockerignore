@@ -3,6 +3,7 @@
 e2e/test-results
 .webtest
 web/dist/app.js
+web/dist/sw.js
 beclip
 deploy/data
 deploy/beclip_key

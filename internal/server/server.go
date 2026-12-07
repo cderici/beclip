@@ -78,8 +78,9 @@ type Deps struct {
 type access int
 
 const (
-	public  access = iota // no session needed
-	session               // a valid session cookie is needed
+	public    access = iota // no session needed
+	session                 // a valid session cookie is needed
+	anyOrigin               // no session and no Origin check: only for the share fallback, which changes nothing
 )
 
 type limit int
@@ -91,7 +92,7 @@ const (
 )
 
 // route is one entry of the routing table. Changing routes (POST, PATCH,
-// DELETE) also need a matching Origin header.
+// DELETE) also need a matching Origin header, except anyOrigin routes.
 type route struct {
 	method  string
 	pattern string
@@ -129,6 +130,8 @@ var routes = []route{
 	{"GET", "/fonts/{name}", public, noLimit, (*srv).font},
 	{"GET", "/manifest.webmanifest", public, noLimit, (*srv).manifest},
 	{"GET", "/icons/{name}", public, noLimit, (*srv).icon},
+	{"GET", "/sw.js", public, noLimit, (*srv).worker},
+	{"POST", "/share", anyOrigin, noLimit, (*srv).shareFallback},
 }
 
 type srv struct {
@@ -186,7 +189,7 @@ func New(d Deps) *Server {
 		if rt.access == session {
 			h = s.requireSession(h)
 		}
-		if rt.changing() {
+		if rt.changing() && rt.access != anyOrigin {
 			h = s.requireOrigin(h)
 		}
 		inner := h

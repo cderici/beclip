@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io"
 	"io/fs"
 	"net/http"
 	"regexp"
@@ -76,4 +77,18 @@ func (s *srv) icon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.asset(w, "icons/"+name, "image/png")
+}
+
+// worker serves the service worker that receives shares from other apps.
+func (s *srv) worker(w http.ResponseWriter, r *http.Request) {
+	s.asset(w, "dist/sw.js", "text/javascript; charset=utf-8")
+}
+
+// shareFallback answers a share that no service worker caught (its site
+// data was cleared, or it never registered): it reads and drops the body,
+// then sends the app to its page with a message. The share itself is
+// handled by the service worker, which keeps it for the page to upload.
+func (s *srv) shareFallback(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, s.Items.MaxFileBytes()+64<<10))
+	http.Redirect(w, r, "/?share=failed", http.StatusSeeOther)
 }
