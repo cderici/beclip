@@ -23,7 +23,7 @@ async function clipboardText(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, sign in again, images, files, links and shares", async ({ browser }) => {
+test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, sign in again, images, files, links, shares and sharing out", async ({ browser }) => {
   expect(enrollLink, "ENROLL_LINK must be set").toContain("/enroll#t=");
   const context = await browser.newContext();
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -324,6 +324,77 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await first.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.unregister());
   await share(first, { text: "lost" }, []);
   await expect(first.locator("#toast")).toHaveText("The share didn't arrive. Try sharing again.");
+
+  // Sharing to other apps. Headless Chromium on Linux has no Web Share, so
+  // the normal pages show no Share button.
+  expect(await first.evaluate(() => typeof navigator.share)).toBe("undefined");
+  await expect(first.getByRole("button", { name: "Share", exact: true })).toHaveCount(0);
+  // A page with a share function that behaves like Chrome's: it needs a
+  // click no older than 5 s, and it records what it gets. The 5 s rule is
+  // modelled from the last click, so the test doesn't depend on how long
+  // the browser under test keeps a click active.
+  const sharer = await context.newPage();
+  await sharer.addInitScript(() => {
+    const w = window as unknown as { shared: string[] };
+    w.shared = [];
+    let lastClick = -Infinity;
+    addEventListener("pointerup", () => (lastClick = performance.now()), true);
+    Object.defineProperty(navigator, "userActivation", {
+      value: { get isActive() { return performance.now() - lastClick < 5000; }, hasBeenActive: true },
+    });
+    Object.defineProperty(navigator, "canShare", { value: (d: ShareData) => (d.files?.length ?? 0) > 0 });
+    Object.defineProperty(navigator, "share", {
+      value: async (d: ShareData) => {
+        if (!navigator.userActivation.isActive) throw new DOMException("no activation", "NotAllowedError");
+        lastClick = -Infinity; // like Chrome, a share uses up the click
+        if (d.text !== undefined) w.shared.push("text:" + d.text);
+        for (const f of d.files ?? []) w.shared.push(`file:${f.name}|${f.type}|${f.size}`);
+      },
+    });
+  });
+  await sharer.goto("/");
+  const sharedSoFar = () => sharer.evaluate(() => (window as unknown as { shared: string[] }).shared);
+  const card = (text: string) => sharer.locator("#items .item", { hasText: text });
+  // Each file share completes when its download does, so wait after each.
+  await card("docs at").getByRole("button", { name: "Share", exact: true }).click();
+  await expect.poll(sharedSoFar).toHaveLength(1);
+  await card('notes "v2".txt').getByRole("button", { name: "Share", exact: true }).click();
+  await expect.poll(sharedSoFar).toHaveLength(2);
+  const shotSize = await sharer.evaluate(async () => {
+    const id = document.querySelector<HTMLElement>("#items .item:has(img[alt='shot.png'])")!.dataset.id;
+    return (await (await fetch(`/api/items/${id}/raw`)).blob()).size;
+  });
+  await sharer.locator("#items .item:has(img[alt='shot.png'])").getByRole("button", { name: "Share", exact: true }).click();
+  await expect.poll(sharedSoFar).toEqual([
+    "text:docs at https://example.com/beclip. done",
+    'file:notes "v2".txt|text/plain|11',
+    `file:shot.png|image/png|${shotSize}`,
+  ]);
+  // A type the browser won't share is turned down before any download.
+  await card("first-big.bin").getByRole("button", { name: "Share", exact: true }).click();
+  await expect(sharer.locator("#toast")).toHaveText("Share failed: This browser can't share .bin files; use Download");
+  expect(await sharedSoFar()).toHaveLength(3);
+  // When the download outlasts the click, a second tap shares without
+  // downloading again.
+  let rawFetches = 0;
+  await sharer.route(/\/api\/items\/[^/]+\/raw$/, async (route) => {
+    if (route.request().resourceType() === "fetch") {
+      rawFetches++;
+      await new Promise((r) => setTimeout(r, 6000));
+    }
+    await route.continue();
+  });
+  const two = card("two.txt").getByRole("button", { name: "Share", exact: true });
+  await two.click();
+  await expect(sharer.locator("#toast")).toHaveText("Tap Share again", { timeout: 15000 });
+  await two.click();
+  await expect.poll(sharedSoFar).toHaveLength(4);
+  expect((await sharedSoFar())[3]).toBe("file:two.txt|text/plain|3");
+  expect(rawFetches).toBe(1);
+  await sharer.unroute(/\/api\/items\/[^/]+\/raw$/);
+  // At phone width the Share buttons fit.
+  await sharer.setViewportSize({ width: 360, height: 740 });
+  expect(await sharer.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
 
 /** Submits a share form to /share, as Android's share sheet does. */

@@ -88,7 +88,7 @@ GET    /healthz   /readyz
 
 - Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, delete and a sensitive toggle, plus there's a search box.
 - **Adding:** a paste anywhere on the page adds an item (its text when the clipboard has text, otherwise its images and files), drag-and-drop adds images and files, and a text box covers mobile (images and files pasted into it are uploaded).
-- **Cards:** images show inline; files show their name and type with a **Download** button instead of **Copy**; links in text open in a new tab.
+- **Cards:** images show inline; files show their name and type with a **Download** button instead of **Copy**; links in text open in a new tab. Where the browser has a share sheet (Chrome on Android, Windows and macOS; not Linux), each card has a **Share** button: text up to 120 KiB as text, longer text as a .txt file, images and files as files. Chrome shares only images, audio, video, PDF and text-like files, so other types say so before anything is downloaded.
 - **Copy rules (iOS Safari is strict about user gestures):**
   - Text up to 64 KB is inlined in the list response, so `navigator.clipboard.writeText()` runs synchronously inside the click.
   - Larger text and images use `new ClipboardItem({type: fetchPromise})`. Safari accepts a promise here.

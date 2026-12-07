@@ -9,6 +9,7 @@ import type { Item } from "./list";
 import { linkify } from "./links";
 import { hasPendingShare, pendingShares, shareCacheName } from "./share";
 import { summary, uploadShares } from "./shareupload";
+import { ShareSlot, browserShareEnv, filesShareable, shareItem } from "./shareout";
 import { moves } from "./reconcile";
 import { expiresIn, formatSize, relativeTime } from "./time";
 
@@ -95,6 +96,7 @@ function errorText(e: unknown): string {
 const icons = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
+  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
 };
@@ -126,6 +128,7 @@ function render(): void {
 
   const items = controller.state.items;
   const wanted = new Set(items.map((it) => it.id));
+  shareSlot.clearUnless(wanted);
   for (const [id, row] of rows) {
     if (!wanted.has(id)) {
       row.li.remove();
@@ -294,6 +297,7 @@ function renderItem(item: Item): HTMLLIElement {
     button("icon danger", "Delete", icons.trash, () => {
       api.deleteItem(item.id).catch((e) => toast(errorText(e)));
     }),
+    ...shareButton(item),
     spacer,
     item.kind === "file" ? downloadLink(item) : copyButton(item),
   );
@@ -302,6 +306,32 @@ function renderItem(item: Item): HTMLLIElement {
   if (more) li.append(more);
   li.append(actions);
   return li;
+}
+
+// ---- Sharing to other apps -------------------------------------------
+
+/** The browser's share sheet, or null where there is none (no Share buttons then). */
+const shareEnv = browserShareEnv();
+const canShareFiles = shareEnv !== null && filesShareable(shareEnv);
+/** A fetched item kept for a second tap, when the first one took too long. */
+const shareSlot = new ShareSlot();
+
+/** The Share button of a card, where this browser can share the item. */
+function shareButton(item: Item): HTMLButtonElement[] {
+  const env = shareEnv;
+  if (env === null || (item.kind !== "text" && !canShareFiles)) return [];
+  return [
+    button("icon", "Share", icons.share, () => {
+      shareItem(item, env, shareSlot).then(
+        (r) => {
+          if (r === "shared") announce("Shared");
+          else if (r === "again") toast("Tap Share again");
+          else if (r === "loading") toast("Still loading; tap Share again in a moment");
+        },
+        (e) => toast("Share failed: " + errorText(e)),
+      );
+    }),
+  ];
 }
 
 /** Fills el with text, making its http(s) links clickable (no innerHTML). */
@@ -426,6 +456,7 @@ function startMain(): void {
 
 function stopMain(): void {
   controller.stop();
+  shareSlot.clear();
   show("login");
 }
 
