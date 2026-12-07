@@ -19,8 +19,9 @@ func read(t *testing.T, path string) string {
 	return string(b)
 }
 
-// TestSettingNamesExist checks that every BECLIP_ variable the compose file
-// and the guide mention is one the configuration reads.
+// TestSettingNamesExist checks that every BECLIP_ variable the documents,
+// the compose file and the e2e scripts mention is one the configuration
+// reads.
 func TestSettingNamesExist(t *testing.T) {
 	known := map[string]bool{}
 	for _, m := range regexp.MustCompile(`"(BECLIP_[A-Z0-9_]+)"`).FindAllStringSubmatch(read(t, "../internal/config/config.go"), -1) {
@@ -31,8 +32,8 @@ func TestSettingNamesExist(t *testing.T) {
 	}
 	// Names the compose file and the e2e script define, not the app.
 	composeOnly := []string{"BECLIP_IMAGE", "BECLIP_BIND", "BECLIP_PORT", "BECLIP_E2E_PORT", "BECLIP_URL"}
-	for _, file := range []string{"compose.yaml", "README.md", "../e2e/run.sh", "../e2e/image-check.sh"} {
-		for _, name := range regexp.MustCompile(`BECLIP_[A-Z0-9_]+`).FindAllString(read(t, file), -1) {
+	for _, file := range append([]string{"deploy/compose.yaml", "e2e/run.sh", "e2e/image-check.sh"}, docs...) {
+		for _, name := range regexp.MustCompile(`BECLIP_[A-Z0-9_]+`).FindAllString(read(t, "../"+file), -1) {
 			if !known[name] && !slices.Contains(composeOnly, name) {
 				t.Errorf("%s mentions %s, which the configuration doesn't read", file, name)
 			}

@@ -151,8 +151,8 @@ func TestReleaseImageMatchesDockerfile(t *testing.T) {
 }
 
 // TestReleaseShipsLicenses checks that the archives carry the README and
-// BeClip's license, and that the archives and the image carry the license
-// of the fonts the binary embeds, in a licenses folder.
+// BeClip's license, that the image carries BeClip's license, and that both
+// carry the license of the fonts the binary embeds, in a licenses folder.
 func TestReleaseShipsLicenses(t *testing.T) {
 	const glob = "web/fonts/OFL-*.txt"
 	if found, _ := filepath.Glob("../" + glob); len(found) == 0 {
@@ -168,11 +168,16 @@ func TestReleaseShipsLicenses(t *testing.T) {
 			t.Errorf("the archives lack %+v", f)
 		}
 	}
-	if !slices.Contains(c.Dockers[0].ExtraFiles, "web/fonts") {
-		t.Errorf("the image's extra files %v lack web/fonts", c.Dockers[0].ExtraFiles)
+	for _, f := range []string{"web/fonts", "LICENSE"} {
+		if !slices.Contains(c.Dockers[0].ExtraFiles, f) {
+			t.Errorf("the image's extra files %v lack %s", c.Dockers[0].ExtraFiles, f)
+		}
 	}
-	if line := "COPY " + glob + " /licenses/"; !slices.Contains(strings.Split(read(t, "../Dockerfile.release"), "\n"), line) {
-		t.Errorf("Dockerfile.release lacks %q", line)
+	release := strings.Split(read(t, "../Dockerfile.release"), "\n")
+	for _, line := range []string{"COPY LICENSE /licenses/", "COPY " + glob + " /licenses/"} {
+		if !slices.Contains(release, line) {
+			t.Errorf("Dockerfile.release lacks %q", line)
+		}
 	}
 }
 
@@ -240,8 +245,8 @@ func TestReleaseRunsAfterCI(t *testing.T) {
 // TestImageNameInGuides checks that the guides name the image the release
 // publishes.
 func TestImageNameInGuides(t *testing.T) {
-	for _, doc := range []string{"README.md"} {
-		names := regexp.MustCompile(`ghcr\.io/[\w./-]+`).FindAllString(read(t, doc), -1)
+	for _, doc := range []string{"README.md", "deploy/README.md"} {
+		names := regexp.MustCompile(`ghcr\.io/[\w./-]+`).FindAllString(read(t, "../"+doc), -1)
 		if len(names) == 0 {
 			t.Errorf("%s doesn't name the published image", doc)
 		}

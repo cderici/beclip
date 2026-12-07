@@ -4,7 +4,7 @@ BeClip is a self-hosted, browser-first clipboard that works across devices. You 
 
 The name: beryllium oxide conducts heat almost as well as a metal while staying an electrical insulator. BeClip aims to do the same with your clipboard: move it fast, keep it sealed.
 
-Status: design agreed 2026-11-23. M1 is implemented.
+Status: design agreed 2026-11-23. M1 and M2 are implemented; M3 adds the public release.
 
 ## Goals
 
@@ -107,7 +107,7 @@ GET    /healthz   /readyz
 - **Rate limits:** on auth endpoints and on adding items.
 - **Logging:** item contents are never logged.
 - **End-to-end encryption (later):** web-delivered crypto can't protect against the server that serves the JavaScript, so it only makes sense alongside native or extension clients. It is deferred.
-- `SECURITY.md` and `docs/threat-model.md` ship before the first public release.
+- `SECURITY.md` says how to report a vulnerability; `docs/threat-model.md` says what BeClip protects and what it doesn't.
 
 ## Configuration
 

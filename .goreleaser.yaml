@@ -30,7 +30,7 @@ archives:
 dockers_v2:
   - images: [ghcr.io/cderici/beclip]
     dockerfile: Dockerfile.release
-    extra_files: [web/fonts]
+    extra_files: [LICENSE, web/fonts]
     tags: ["{{ .Version }}"]
     platforms: [linux/amd64, linux/arm64]
     sbom: "false"

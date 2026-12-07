@@ -1,4 +1,6 @@
 import { type BrowserContext, type Page, expect, test } from "@playwright/test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 // The enrollment link comes from "beclip admin enroll", run before the test.
 const enrollLink = process.env.ENROLL_LINK ?? "";
@@ -307,6 +309,23 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   const shared = await other.locator("#items .file .name").allTextContents();
   expect(shared.indexOf("two.txt")).toBeGreaterThanOrEqual(0);
   expect(shared.indexOf("two.txt")).toBeLessThan(shared.indexOf("Grüße.txt"));
+
+  // Any website can send a share too: a form on another site (127.0.0.1 is
+  // not localhost) that posts to /share is added like a share from an app.
+  // docs/threat-model.md lists this.
+  const shareURL = new URL("/share", first.url()).href;
+  const site = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(`<form method="POST" enctype="multipart/form-data" action="${shareURL}">
+      <input name="text" value="from another site"></form><script>document.forms[0].submit()</script>`);
+  });
+  await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+  const visitor = await context.newPage();
+  await visitor.goto(`http://127.0.0.1:${(site.address() as AddressInfo).port}/`);
+  await expect(visitor.locator("#toast")).toHaveText("Added from share");
+  await expect(visitor.locator("#items .item .text", { hasText: "from another site" })).toHaveText("from another site");
+  await visitor.close();
+  site.close();
 
   // A share made while signed out waits and is added after sign-in.
   await first.getByRole("button", { name: "Menu" }).click();
