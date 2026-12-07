@@ -8,3 +8,4 @@ beclip
 deploy/data
 deploy/beclip_key
 deploy/.env
+/dist/

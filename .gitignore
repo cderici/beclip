@@ -9,3 +9,4 @@ e2e/test-results/
 deploy/data/
 deploy/beclip_key
 deploy/.env
+/dist/

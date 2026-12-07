@@ -1,10 +1,12 @@
-# Runs every test on each push to main and each pull request.
+# Runs every test on each push to main and each pull request; the release
+# workflow runs it too, before it publishes anything.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,3 +29,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make e2e
+
+  # Builds the release as a snapshot, without publishing, and starts its
+  # image, so a broken release shows up before a tag.
+  release-snapshot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.5
+          args: release --snapshot --clean
+      - run: e2e/image-check.sh "ghcr.io/cderici/beclip:$(jq -r .version dist/metadata.json)-amd64"
+      - name: The arm64 image holds an arm64 binary
+        run: |
+          image="ghcr.io/cderici/beclip:$(jq -r .version dist/metadata.json)-arm64"
+          test "$(docker image inspect -f '{{.Architecture}}' "$image")" = arm64
+          c=$(docker create "$image") && docker cp "$c:/beclip" /tmp/beclip-arm64 && docker rm "$c"
+          file /tmp/beclip-arm64 | grep -q 'ARM aarch64'

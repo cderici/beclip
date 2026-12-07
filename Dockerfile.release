@@ -1,0 +1,11 @@
+# The release image: the binary goreleaser built for the target platform,
+# on the same base as Dockerfile.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/beclip /beclip
+# The binary embeds these fonts, so their license goes with it.
+COPY web/fonts/OFL-*.txt /licenses/
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/beclip"]
+CMD ["serve"]

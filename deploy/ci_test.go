@@ -3,6 +3,7 @@ package deploy
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,10 +14,22 @@ import (
 type workflow struct {
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
-		RunsOn string `yaml:"runs-on"`
-		Uses   string `yaml:"uses"`
-		Steps  []step `yaml:"steps"`
+		RunsOn string   `yaml:"runs-on"`
+		Uses   string   `yaml:"uses"`
+		Needs  jobNames `yaml:"needs"`
+		Steps  []step   `yaml:"steps"`
 	} `yaml:"jobs"`
+}
+
+// jobNames reads a job's needs, which is a job name or a list of them.
+type jobNames []string
+
+func (n *jobNames) UnmarshalYAML(v *yaml.Node) error {
+	if v.Kind == yaml.ScalarNode {
+		*n = jobNames{v.Value}
+		return nil
+	}
+	return v.Decode((*[]string)(n))
 }
 
 type step struct {
@@ -153,5 +166,20 @@ func TestToolVersions(t *testing.T) {
 		if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(s.With["node-version"]) {
 			t.Errorf("setup-node with node-version %q, want an exact version", s.With["node-version"])
 		}
+	}
+}
+
+// TestJobNames checks that a job's needs reads as a list, whether the
+// workflow writes one job name or a list.
+func TestJobNames(t *testing.T) {
+	w := parseWorkflow(t, "inline", "jobs: {a: {needs: ci}, b: {needs: [ci, test]}, c: {}}")
+	for job, want := range map[string]jobNames{"a": {"ci"}, "b": {"ci", "test"}, "c": nil} {
+		if got := w.Jobs[job].Needs; !slices.Equal(got, want) {
+			t.Errorf("job %s needs %v, want %v", job, got, want)
+		}
+	}
+	var bad workflow
+	if err := yaml.Unmarshal([]byte("jobs: {a: {needs: {x: 1}}}"), &bad); err == nil {
+		t.Error("needs as a mapping parsed without an error")
 	}
 }

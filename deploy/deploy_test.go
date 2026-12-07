@@ -31,7 +31,7 @@ func TestSettingNamesExist(t *testing.T) {
 	}
 	// Names the compose file and the e2e script define, not the app.
 	composeOnly := []string{"BECLIP_IMAGE", "BECLIP_BIND", "BECLIP_PORT", "BECLIP_E2E_PORT", "BECLIP_URL"}
-	for _, file := range []string{"compose.yaml", "README.md", "../e2e/run.sh"} {
+	for _, file := range []string{"compose.yaml", "README.md", "../e2e/run.sh", "../e2e/image-check.sh"} {
 		for _, name := range regexp.MustCompile(`BECLIP_[A-Z0-9_]+`).FindAllString(read(t, file), -1) {
 			if !known[name] && !slices.Contains(composeOnly, name) {
 				t.Errorf("%s mentions %s, which the configuration doesn't read", file, name)
@@ -63,21 +63,36 @@ func TestComposeEnvironment(t *testing.T) {
 // registry/name:tag@sha256:digest.
 var imageRef = regexp.MustCompile(`\b([a-z][a-z0-9.-]*(?:/[a-z0-9._-]+)*):([A-Za-z0-9][A-Za-z0-9._-]*)(@sha256:[0-9a-f]{64})?`)
 
-// TestImagesArePinned checks that every image the Dockerfile and the e2e
-// script use is pinned to a tag and a digest. The image the e2e script
+// TestImagesArePinned checks that every image the Dockerfiles and the e2e
+// scripts use is pinned to a tag and a digest. The image the e2e script
 // builds itself (beclip:e2e) is the only exception.
 func TestImagesArePinned(t *testing.T) {
 	var refs [][]string
-	for _, m := range regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(read(t, "../Dockerfile"), -1) {
-		refs = append(refs, imageRef.FindStringSubmatch(m[1]))
-	}
-	for _, m := range imageRef.FindAllStringSubmatch(read(t, "../e2e/run.sh"), -1) {
-		if m[1] != "beclip" {
-			refs = append(refs, m)
+	for _, file := range []string{"../Dockerfile", "../Dockerfile.release"} {
+		for _, m := range regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(read(t, file), -1) {
+			refs = append(refs, imageRef.FindStringSubmatch(m[1]))
 		}
 	}
-	if len(refs) != 4 {
-		t.Fatalf("found %d image references, want 4: %v", len(refs), refs)
+	for _, file := range []string{"../e2e/run.sh", "../e2e/image-check.sh"} {
+		text := read(t, file)
+		for _, loc := range imageRef.FindAllStringSubmatchIndex(text, -1) {
+			// Paths and variables such as /data:uid or $port:8080 aren't images.
+			if loc[0] > 0 && strings.ContainsRune("$/", rune(text[loc[0]-1])) {
+				continue
+			}
+			m := make([]string, len(loc)/2)
+			for i := range m {
+				if loc[2*i] >= 0 {
+					m[i] = text[loc[2*i]:loc[2*i+1]]
+				}
+			}
+			if m[1] != "beclip" {
+				refs = append(refs, m)
+			}
+		}
+	}
+	if len(refs) != 6 {
+		t.Fatalf("found %d image references, want 6: %v", len(refs), refs)
 	}
 	for _, m := range refs {
 		if m == nil || m[3] == "" {

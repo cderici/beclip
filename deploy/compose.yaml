@@ -1,5 +1,5 @@
-# BeClip behind a TLS-terminating reverse proxy. See README.md in this
-# folder for the setup steps (key file, ownership, .env).
+# BeClip behind a TLS-terminating reverse proxy. The setup steps (key file,
+# ownership, .env) are in deploy/README.md of https://github.com/cderici/beclip.
 name: beclip
 
 services:

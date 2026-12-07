@@ -6,8 +6,23 @@ public must not.
 
 ## 1. Set up the folder
 
-Run these in this `deploy/` folder of a checkout of the repository: the
-compose file builds the image from the checkout.
+Use either the published image or a checkout of the repository:
+
+- **The published image:** make an empty folder and download the compose
+  file of the version you run into it. The newest version is on
+  https://github.com/cderici/beclip/releases. Below, replace 0.1.0 with its
+  number, without the leading "v".
+
+  ```sh
+  curl -fsSLO https://raw.githubusercontent.com/cderici/beclip/v0.1.0/deploy/compose.yaml
+  ```
+
+  In `.env` below, set `BECLIP_IMAGE`.
+
+- **A checkout:** work in its `deploy/` folder. Compose builds the image
+  from the checkout.
+
+Then, in that folder:
 
 ```sh
 # The master key: 32 random bytes, base64, readable only by the container
@@ -22,6 +37,8 @@ sudo install -d -o 65532 -g 65532 -m 700 data
 Create `.env` next to `compose.yaml`:
 
 ```sh
+# The published image; leave this out to build the image from a checkout.
+# BECLIP_IMAGE=ghcr.io/cderici/beclip:0.1.0
 BECLIP_PUBLIC_URL=https://clip.example.com
 # The address your proxy connects from, as CIDRs (comma-separated).
 BECLIP_TRUSTED_PROXIES=192.0.2.1/32
@@ -49,16 +66,21 @@ address instead of 127.0.0.1.
 ## 2. Start it
 
 ```sh
-docker compose up -d --build
+docker compose up -d --no-build   # the published image
+docker compose up -d --build      # from a checkout
 docker compose logs -f
 ```
+
+With the published image, `--no-build` makes a failed download stop with
+an error instead of trying to build an image.
 
 `GET /healthz` answers while the process runs; `GET /readyz` answers once
 the database works. Both answer over plain HTTP from any address.
 
 ## 3. Put the proxy in front
 
-Examples: `traefik/beclip.yml`, `caddy/Caddyfile`, `nginx/beclip.conf`.
+Examples: [traefik/beclip.yml](traefik/beclip.yml),
+[caddy/Caddyfile](caddy/Caddyfile), [nginx/beclip.conf](nginx/beclip.conf).
 Whatever the proxy, it must:
 
 - set `X-Forwarded-For` and `X-Forwarded-Proto` itself;
@@ -146,3 +168,38 @@ docker compose up -d
 
 Use the same `beclip_key` as before: the items inside the database stay
 encrypted with it.
+
+## Updating
+
+Take a backup first (see Backups): a new version may upgrade the
+database, and an older version then refuses to start with it.
+
+With the published image, download the new version's `compose.yaml` as in
+step 1, change the version in `BECLIP_IMAGE`, and run
+`docker compose up -d --no-build`. From a checkout, check out the new
+version's tag and run `docker compose up -d --build`.
+
+## Without Docker
+
+Each release on https://github.com/cderici/beclip/releases also has a
+static Linux binary, in `beclip_<version>_linux_amd64.tar.gz` and
+`beclip_<version>_linux_arm64.tar.gz`. Check the download against
+`beclip_<version>_checksums.txt`:
+
+```sh
+sha256sum --check --ignore-missing beclip_0.1.0_checksums.txt
+```
+
+Run it as an unprivileged user of its own, with the settings above as
+environment variables, except `BECLIP_IMAGE`, `BECLIP_BIND` and
+`BECLIP_PORT`, which only compose reads. Two settings must be set to real
+paths, because their defaults are the container's:
+
+- `BECLIP_DATA_DIR`: a folder only that user can read (mode 700);
+- `BECLIP_KEY_FILE`: the key file, made as in step 1 but owned by that
+  user, outside the data folder.
+
+`BECLIP_LISTEN` sets the address BeClip listens on (default `:8080`, all
+addresses). With the proxy on the same host, use `127.0.0.1:8080`. Start
+it with `beclip serve`, and run the `admin` commands as the same user with
+the same environment. Step 3 applies unchanged.

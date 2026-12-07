@@ -41,7 +41,7 @@ beclip admin backup [--recipient age1...] <file>   # consistent snapshot (VACUUM
 
 - Go stdlib `net/http`, `modernc.org/sqlite` (pure Go, so there's no cgo and cross-compiling stays simple), `go-webauthn/webauthn`.
 - Frontend: vanilla TypeScript bundled with esbuild and embedded via `embed.FS`. No framework.
-- Releases: goreleaser builds a multi-arch distroless image on GHCR with pinned semver tags.
+- Releases: for each version tag, goreleaser publishes Linux binaries (amd64 and arm64) and a multi-arch distroless image on GHCR, tagged with the version only. CI runs every test on each push to main and each pull request, and builds a snapshot of the release.
 
 ## Data model
 
@@ -127,7 +127,7 @@ BECLIP_BACKUP_RECIPIENT=age1...              # optional, for admin backup
 
 ## Deployment
 
-- **Reference deployment:** Docker Compose with a `./data` volume and a key file as a Docker secret, behind any TLS-terminating proxy (Traefik, Caddy or nginx examples in `deploy/`).
+- **Reference deployment:** Docker Compose, with the published image or one built from a checkout, a `./data` volume and a key file as a Docker secret, behind any TLS-terminating proxy (Traefik, Caddy or nginx examples in `deploy/`).
 - **Backups:** off by default. Clipboard history is mostly ephemeral and often contains secrets. `beclip admin backup` gives operators a consistent encrypted snapshot to schedule wherever they like.
 - **Kubernetes:** a Helm chart is a later nice-to-have. The app is a single replica because it uses SQLite.
 

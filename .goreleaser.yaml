@@ -1,0 +1,41 @@
+# Releases for each version tag (see .github/workflows/release.yml): Linux
+# archives of the binary and a multi-platform image on GHCR.
+version: 2
+project_name: beclip
+
+before:
+  hooks:
+    # The binary embeds the page bundles.
+    - make web
+
+builds:
+  - id: beclip
+    main: ./cmd/beclip
+    binary: beclip
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w"]
+    goos: [linux]
+    goarch: [amd64, arm64]
+
+archives:
+  - files:
+      - README*
+      - LICENSE*
+      # The binary embeds these fonts, so their license goes with it.
+      - src: web/fonts/OFL-*.txt
+        dst: licenses
+        strip_parent: true
+
+dockers_v2:
+  - images: [ghcr.io/cderici/beclip]
+    dockerfile: Dockerfile.release
+    extra_files: [web/fonts]
+    tags: ["{{ .Version }}"]
+    platforms: [linux/amd64, linux/arm64]
+    sbom: "false"
+    labels:
+      org.opencontainers.image.source: https://github.com/cderici/beclip
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: MIT
