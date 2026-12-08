@@ -1,10 +1,10 @@
-# Runs every test on each push to main and each pull request; the release
+# Runs every test on each push to a branch and each pull request; the release
 # workflow runs it too, before it publishes anything.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   workflow_call:
 

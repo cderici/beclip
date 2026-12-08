@@ -41,7 +41,7 @@ beclip admin backup [--recipient age1...] <file>   # consistent snapshot (VACUUM
 
 - Go stdlib `net/http`, `modernc.org/sqlite` (pure Go, so there's no cgo and cross-compiling stays simple), `go-webauthn/webauthn`.
 - Frontend: vanilla TypeScript bundled with esbuild and embedded via `embed.FS`. No framework.
-- Releases: for each version tag, goreleaser publishes Linux binaries (amd64 and arm64) and a multi-arch distroless image on GHCR, tagged with the version only. CI runs every test on each push to main and each pull request, and builds a snapshot of the release.
+- Releases: for each version tag, goreleaser publishes Linux binaries (amd64 and arm64) and a multi-arch distroless image on GHCR, tagged with the version only. CI runs every test on each push to a branch and each pull request, and builds a snapshot of the release.
 
 ## Data model
 

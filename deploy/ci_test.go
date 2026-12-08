@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 // workflow is the part of a GitHub Actions workflow the tests read.
 type workflow struct {
+	On          any               `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
 		RunsOn string   `yaml:"runs-on"`
@@ -125,6 +127,36 @@ func TestActionsArePinned(t *testing.T) {
 		}
 		if lines != parsed {
 			t.Errorf("%s: %d uses lines, but the workflow has %d uses", path, lines, parsed)
+		}
+	}
+}
+
+// TestCITriggers checks that CI runs on a push to any branch, so a work
+// branch is tested before main moves, and on pull requests. A tag push runs
+// CI only through the release workflow.
+func TestCITriggers(t *testing.T) {
+	path := "../.github/workflows/ci.yml"
+	got := parseWorkflow(t, path, read(t, path)).On
+	want := map[string]any{
+		"push":          map[string]any{"branches": []any{"**"}},
+		"pull_request":  nil,
+		"workflow_call": nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ci.yml triggers %v, want %v", got, want)
+	}
+}
+
+// TestWorkflowOn checks that a workflow parses whether it writes its
+// triggers as a mapping, a list or one event.
+func TestWorkflowOn(t *testing.T) {
+	for text, want := range map[string]any{
+		"on: push":                       "push",
+		"on: [push, pull_request]":       []any{"push", "pull_request"},
+		"on: {push: {branches: [main]}}": map[string]any{"push": map[string]any{"branches": []any{"main"}}},
+	} {
+		if got := parseWorkflow(t, "inline", text).On; !reflect.DeepEqual(got, want) {
+			t.Errorf("%q parsed as %v, want %v", text, got, want)
 		}
 	}
 }
