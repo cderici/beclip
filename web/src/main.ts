@@ -7,8 +7,8 @@ import { browserClipboardEnv, copyItem, rawURL } from "./copy";
 import { openStream } from "./events";
 import type { Item } from "./list";
 import { linkify } from "./links";
-import { hasPendingShare, pendingShares, shareCacheName } from "./share";
-import { summary, uploadShares } from "./shareupload";
+import { type Pending, hasPendingShare, pendingShares, shareCacheName } from "./share";
+import { type Decision, askTitle, fileLabel, reviewShares, sharedWhen } from "./shareupload";
 import { ShareSlot, browserShareEnv, filesShareable, shareItem } from "./shareout";
 import { moves } from "./reconcile";
 import { expiresIn, formatSize, relativeTime } from "./time";
@@ -44,10 +44,65 @@ async function showShareWaiting(): Promise<void> {
   $("share-waiting").hidden = !(cache !== null && (await hasPendingShare(cache).catch(() => false)));
 }
 
+/**
+ * Shows a share in the question panel and waits for Add or Discard. The
+ * panel shows only this share's parts, as plain text. A question takes the
+ * place of the one before it, so for its first half second both buttons
+ * are disabled and the panel keeps at least its old height; an answer
+ * disables the buttons again. So the second tap of a double tap answers
+ * nothing, and the page beneath doesn't move under it. The panel stays
+ * until the review ends.
+ */
+function askAboutShare(share: Pending): Promise<Decision> {
+  const panel = $("share-ask");
+  panel.style.minHeight = panel.hidden ? "" : `${panel.offsetHeight}px`;
+  const title = askTitle(share.parts.length);
+  $("share-ask-title").textContent = title;
+  $("share-ask-when").dataset.at = String(share.at);
+  $("share-ask-when").textContent = sharedWhen(share.at, Date.now());
+  const text = share.parts.flatMap((p) => (p.kind === "text" ? [p.text] : []))[0];
+  $("share-ask-text").textContent = text ?? "";
+  $("share-ask-text").hidden = text === undefined;
+  $("share-ask-files").replaceChildren(
+    ...share.parts.flatMap((p) => {
+      if (p.kind !== "file") return [];
+      const li = document.createElement("li");
+      li.textContent = fileLabel(p);
+      return [li];
+    }),
+  );
+  const add = $<HTMLButtonElement>("share-add");
+  const discard = $<HTMLButtonElement>("share-discard");
+  add.disabled = discard.disabled = true;
+  window.setTimeout(() => {
+    add.disabled = discard.disabled = false;
+    panel.style.minHeight = "";
+  }, 500);
+  panel.hidden = false;
+  announce(title);
+  return new Promise((resolve) => {
+    const answer = (d: Decision) => () => {
+      add.removeEventListener("click", onAdd);
+      discard.removeEventListener("click", onDiscard);
+      add.disabled = discard.disabled = true;
+      resolve(d);
+    };
+    const onAdd = answer("add");
+    const onDiscard = answer("discard");
+    add.addEventListener("click", onAdd);
+    discard.addEventListener("click", onDiscard);
+  });
+}
+
 let sharing = false;
 
-/** Uploads the shares the service worker kept, oldest first. */
-async function takePendingShares(): Promise<void> {
+/**
+ * Asks about each share the service worker kept, oldest first, and uploads
+ * a share only after Add. One review runs at a time: a sign-out hides a
+ * waiting question with the main view, and after sign-in the same question
+ * shows again while the new call returns at once.
+ */
+async function reviewPendingShares(): Promise<void> {
   if (sharing) return;
   sharing = true;
   try {
@@ -55,7 +110,8 @@ async function takePendingShares(): Promise<void> {
     if (cache === null) return;
     const pendings = await pendingShares(cache);
     if (pendings.length === 0) return;
-    const result = await uploadShares(pendings, {
+    await reviewShares(pendings, {
+      ask: askAboutShare,
       createItem: (text) => api.createItem(text),
       createFile: (part) => {
         if (part.body.size > 1024 * 1024) toast(`Uploading ${part.name}…`);
@@ -64,12 +120,15 @@ async function takePendingShares(): Promise<void> {
       report: toast,
       statusOf: (e) => (e instanceof api.HTTPError ? e.status : undefined),
     });
-    const message = summary(result);
-    if (message !== null) toast(message);
   } catch {
     // Cache Storage failed; the share stays for the next start.
   } finally {
     sharing = false;
+    // The cards move up when the panel hides, so it hides half a second
+    // after the last answer at the earliest, unless a new review has begun.
+    window.setTimeout(() => {
+      if (!sharing) $("share-ask").hidden = true;
+    }, 500);
   }
 }
 
@@ -451,7 +510,7 @@ async function add(text: string): Promise<void> {
 function startMain(): void {
   show("main");
   controller.start();
-  void takePendingShares();
+  void reviewPendingShares();
 }
 
 function stopMain(): void {
@@ -613,12 +672,15 @@ function wire(): void {
     if (entries.some((en) => en.isIntersecting)) void controller.fill(sentinelOnScreen);
   }).observe($("sentinel"));
 
-  // Relative times and the remaining time of sensitive items.
+  // Relative times, the remaining time of sensitive items, and the
+  // arrival time of the share being asked about.
   window.setInterval(() => {
     const now = Date.now();
     for (const el of document.querySelectorAll<HTMLTimeElement>(".item time")) {
       el.textContent = relativeTime(el.dateTime, now);
     }
+    const when = $("share-ask-when");
+    if (when.dataset.at !== undefined) when.textContent = sharedWhen(Number(when.dataset.at), now);
     for (const el of document.querySelectorAll<HTMLElement>(".tag.expiry")) {
       el.textContent = expiresIn(el.dataset.expires ?? "", now);
     }

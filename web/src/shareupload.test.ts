@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Pending, PendingPart } from "./share";
-import { type UploadDeps, summary, uploadShares } from "./shareupload";
+import { type Decision, type ReviewDeps, type UploadDeps, askTitle, fileLabel, reviewShares, sharedWhen, summary, uploadShares } from "./shareupload";
 
 class Failure extends Error {
   constructor(readonly status: number | undefined, message: string) {
@@ -12,6 +12,7 @@ class Failure extends Error {
 /** A share of text parts; done() records what was forgotten. */
 function share(texts: string[], forgotten: string[]): Pending {
   return {
+    at: 0,
     parts: texts.map((t): PendingPart => ({ kind: "text", key: t, text: t })),
     done: async (p) => void forgotten.push(p.key),
   };
@@ -98,6 +99,7 @@ test("any other failure stops and keeps the part and the rest", async () => {
 test("files go through createFile, and a refused one is named", async () => {
   const files: string[] = [], forgotten: string[] = [];
   const pending: Pending = {
+    at: 0,
     parts: [
       { kind: "file", key: "f", name: "a.png", type: "image/png", body: new Blob(["x"]) },
       { kind: "file", key: "g", name: "huge.bin", type: "", body: new Blob(["y"]) },
@@ -116,4 +118,74 @@ test("files go through createFile, and a refused one is named", async () => {
   assert.deepEqual(r, { added: 1, refused: ["huge.bin: the item is too large"], stopped: false });
   assert.deepEqual(files, ["a.png|image/png"]);
   assert.deepEqual(forgotten, ["f", "g"]);
+});
+
+/** A share of text parts whose calls go into one ordered log. */
+function loggedShare(texts: string[], log: string[]): Pending {
+  return {
+    at: 0,
+    parts: texts.map((t): PendingPart => ({ kind: "text", key: t, text: t })),
+    done: async (p) => void log.push(`done ${p.key}`),
+  };
+}
+
+/** Review deps that log every call; ask answers from decisions in order. */
+function reviewDeps(log: string[], decisions: Decision[], fail: Record<string, Failure> = {}): ReviewDeps {
+  return {
+    ask: async (s) => {
+      log.push(`ask ${s.parts.map((p) => p.key).join(",")}`);
+      return decisions.shift() ?? assert.fail("asked too often");
+    },
+    createItem: async (text) => {
+      log.push(`send ${text}`);
+      if (fail[text]) throw fail[text];
+    },
+    createFile: async () => assert.fail("no files"),
+    report: (m) => void log.push(`report ${m}`),
+    statusOf: (e) => (e instanceof Failure ? e.status : undefined),
+  };
+}
+
+test("each share is asked first: Add uploads it, Discard forgets it unsent", async () => {
+  const log: string[] = [];
+  await reviewShares([loggedShare(["a", "b"], log), loggedShare(["c", "d"], log)], reviewDeps(log, ["add", "discard"]));
+  assert.deepEqual(log, [
+    "ask a,b", "send a", "done a", "send b", "done b", "report Added from share",
+    "ask c,d", "done c", "done d", "report Share discarded",
+  ]);
+});
+
+test("an upload that stops ends the review; later shares wait unasked", async () => {
+  const log: string[] = [];
+  await reviewShares(
+    [loggedShare(["a"], log), loggedShare(["d"], log)],
+    reviewDeps(log, ["add", "add"], { a: new Failure(503, "request failed (503)") }),
+  );
+  assert.deepEqual(log, ["ask a", "send a", "report request failed (503)"]);
+});
+
+test("a refused part is named in the share's summary", async () => {
+  const log: string[] = [];
+  await reviewShares([loggedShare(["big", "b"], log)], reviewDeps(log, ["add"], { big: new Failure(413, "too large") }));
+  assert.deepEqual(log, ["ask big,b", "send big", "done big", "send b", "done b", "report Added from share, except the text: too large"]);
+});
+
+test("no waiting share asks nothing", async () => {
+  const log: string[] = [];
+  await reviewShares([], reviewDeps(log, []));
+  assert.deepEqual(log, []);
+});
+
+test("the question's title and file lines", () => {
+  assert.equal(askTitle(1), "Add this shared item?");
+  assert.equal(askTitle(3), "Add these 3 shared items?");
+  assert.equal(fileLabel({ kind: "file", key: "k", name: "Grüße.txt", type: "text/plain", body: new Blob(["grüße"]) }), "Grüße.txt (7 B)");
+});
+
+test("the question says when the share arrived", () => {
+  const t = Date.UTC(2026, 11, 8, 12, 0);
+  assert.equal(sharedWhen(t, t + 30_000), "Shared just now");
+  assert.equal(sharedWhen(t, t + (2 * 60 + 5) * 60_000), "Shared 2 h ago");
+  assert.equal(sharedWhen(NaN, t), "");
+  assert.equal(sharedWhen(1e17, t), "", "out of Date's range");
 });

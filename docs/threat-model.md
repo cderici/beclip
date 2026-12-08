@@ -45,8 +45,8 @@ file is kept apart from it and from its backups.
 - **Cross-site requests:** every request that changes data needs a
   matching `Origin` header, besides the `SameSite` cookie. The one
   exception is `POST /share`, the share target. The page's service worker
-  keeps what arrives there, and the page adds it as an item (see "Shares
-  from websites" below).
+  keeps what arrives there, and the page adds it only after you tap Add
+  (see "Shares from websites" below).
 - **The page:** a strict Content Security Policy allows no inline scripts
   and nothing from other origins.
 - **Rate limits:** passkey sign-in and registration requests are limited
@@ -81,8 +81,10 @@ file is kept apart from it and from its backups.
   host, or on a private network you trust.
 - **Shares from websites.** Once you have used BeClip in a browser, any
   web page you open in that browser can send BeClip a share, the way an
-  app does. BeClip adds it as an item. Check an item you didn't add before
-  you copy or run it.
+  app does. BeClip shows each share and asks "Add this shared item?"
+  before it adds anything. A share from a website can wait and show up
+  later, before one of your own. The question says when the share
+  arrived. Tap Discard on any share you don't recognize.
 - **Metadata.** The database keeps these in clear:
   - each item's kind, type, size, times, and pinned and sensitive flags;
   - the user name;

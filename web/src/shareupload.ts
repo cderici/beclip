@@ -1,7 +1,9 @@
-// Uploading shares that the service worker kept: part by part, oldest
-// share first, keeping whatever could not be uploaded yet.
+// Shares that the service worker kept: the page asks about each one,
+// oldest first, and uploads it part by part only after the user taps Add,
+// keeping whatever could not be uploaded yet.
 
 import type { Pending, PendingPart } from "./share";
+import { formatSize, relativeTime } from "./time";
 
 export interface UploadDeps {
   createItem(text: string): Promise<unknown>;
@@ -65,4 +67,49 @@ export function summary(r: UploadResult): string | null {
   if (r.refused.length === 0) return "Added from share";
   if (r.added === 0) return `Not added: ${r.refused.join("; ")}`;
   return `Added from share, except ${r.refused.join("; ")}`;
+}
+
+export type Decision = "add" | "discard";
+
+export interface ReviewDeps extends UploadDeps {
+  /** Shows one share and waits for the user's choice. */
+  ask(share: Pending): Promise<Decision>;
+}
+
+/**
+ * Asks about each share, oldest first. Add uploads it with uploadShares and
+ * reports the summary; Discard forgets every part, so nothing of it is
+ * uploaded, and reports "Share discarded". Any website can send a share,
+ * so nothing is uploaded unasked. Stops at the first upload that stops,
+ * leaving that share's remaining parts and all later shares for the next
+ * start.
+ */
+export async function reviewShares(pendings: Pending[], deps: ReviewDeps): Promise<void> {
+  for (const share of pendings) {
+    if ((await deps.ask(share)) === "discard") {
+      for (const part of share.parts) await share.done(part);
+      deps.report("Share discarded");
+      continue;
+    }
+    const result = await uploadShares([share], deps);
+    if (result.stopped) return;
+    const message = summary(result);
+    if (message !== null) deps.report(message);
+  }
+}
+
+/** The question for a share of the given number of parts. */
+export function askTitle(parts: number): string {
+  return parts === 1 ? "Add this shared item?" : `Add these ${parts} shared items?`;
+}
+
+/** A file part as "name (size)". */
+export function fileLabel(part: Extract<PendingPart, { kind: "file" }>): string {
+  return `${part.name} (${formatSize(part.body.size)})`;
+}
+
+/** When a share arrived, as "Shared just now" or "Shared 2 h ago"; "" for a time a Date can't hold. */
+export function sharedWhen(at: number, now: number): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "" : `Shared ${relativeTime(d.toISOString(), now)}`;
 }

@@ -220,6 +220,17 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .device p { margin: 0 0 8px; color: var(--muted); }
 .device code { display: block; margin-bottom: 10px; padding: 10px; overflow-wrap: anywhere; font: .85rem/1.4 var(--f-mono); background: var(--bg); border-radius: var(--r-sm); }
 
+/* The question before a share is added. */
+.share-ask { margin-top: 10px; padding: 14px; }
+.share-ask h2 { margin: 0 0 4px; font: 600 1.05rem/1.3 var(--f-head); }
+.share-ask .when { margin: 0 0 10px; font: 400 .78rem/1.3 var(--f-mono); color: var(--faint); }
+.share-ask pre { max-height: calc(12 * 1.4em); margin: 0 0 10px; padding: 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.4 var(--f-mono); background: var(--bg); border-radius: var(--r-sm); }
+.share-ask ul { margin: 0 0 10px; padding: 0; list-style: none; overflow-wrap: anywhere; font-weight: 500; }
+.share-ask .note { margin: 0; font-size: .82rem; color: var(--muted); }
+.share-ask .actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.share-ask .actions .primary { min-width: 5.5rem; }
+.share-ask button:disabled { opacity: .5; box-shadow: none; }
+
 /* ---- Items ----------------------------------------------------------------- */
 
 /* minmax(0, 1fr): one wide card must not widen the column for all cards. */

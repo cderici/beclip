@@ -72,6 +72,8 @@ export type PendingPart =
   | { kind: "file"; key: string; name: string; type: string; body: Blob };
 
 export interface Pending {
+  /** When the share arrived, in milliseconds since the epoch (from its id). */
+  at: number;
   parts: PendingPart[];
   /** Forgets a part after its upload; the share ends with its last part. */
   done(part: PendingPart): Promise<void>;
@@ -186,6 +188,7 @@ export async function pendingShares(cache: CacheLike): Promise<Pending[]> {
     }
     let left = parts.length;
     out.push({
+      at: timeOf(id),
       parts,
       done: async (part) => {
         await cache.delete(part.key);

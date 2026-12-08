@@ -67,6 +67,7 @@ test("a stored share comes back part by part and is gone after the last", async 
   assert.equal(await hasPendingShare(cache), true);
   let [share, ...rest] = await pendingShares(cache);
   assert.equal(rest.length, 0);
+  assert.equal(share!.at, 1000, "the arrival time comes from the share id");
   assert.deepEqual(await Promise.all(share!.parts.map(describe)), ["text:Pic", "file:Grüße 1.png|image/png|P1", "file:b.bin||B"]);
   // Two parts done, then the app is closed: the rest comes back.
   await share!.done(share!.parts[0]!);

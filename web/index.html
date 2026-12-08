@@ -57,6 +57,19 @@
     </section>
 
     <section id="view-main" hidden>
+      <section id="share-ask" class="panel share-ask lit" aria-labelledby="share-ask-title" hidden>
+        <h2 id="share-ask-title"></h2>
+        <p id="share-ask-when" class="when"></p>
+        <pre id="share-ask-text" hidden></pre>
+        <ul id="share-ask-files"></ul>
+        <p class="note">Websites can send shares too. Add this only if you shared it.</p>
+        <div class="actions">
+          <button type="button" id="share-discard">Discard</button>
+          <span class="spacer"></span>
+          <button type="button" id="share-add" class="primary">Add</button>
+        </div>
+      </section>
+
       <div id="device-panel" class="panel device" hidden>
         <p>Open this link on the new device before <span id="device-expiry"></span>. It works once.</p>
         <code id="device-link"></code>

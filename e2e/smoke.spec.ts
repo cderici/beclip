@@ -1,4 +1,4 @@
-import { type BrowserContext, type Page, expect, test } from "@playwright/test";
+import { type BrowserContext, type Page, type Request, expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -295,7 +295,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   expect(order.indexOf("second-small.txt")).toBeLessThan(order.indexOf("first-big.bin"));
 
   // Shares from other apps arrive as a multipart POST to /share, which the
-  // service worker keeps for the page to upload.
+  // service worker keeps. The page asks before it uploads anything.
   await expect
     .poll(() => first.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.active?.state))
     .toBe("activated");
@@ -303,7 +303,16 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
     { name: "Grüße.txt", type: "text/plain", body: "grüße" },
     { name: "two.txt", type: "text/plain", body: "two" },
   ]);
+  const ask = first.locator("#share-ask");
+  await expect(ask.locator("h2")).toHaveText("Add these 3 shared items?");
+  await expect(ask.locator(".when")).toHaveText("Shared just now");
+  await expect(ask.locator("pre")).toHaveText("Shared title\nsee https://example.org/a");
+  await expect(ask.locator("li")).toHaveText(["Grüße.txt (7 B)", "two.txt (3 B)"]);
+  expect(await serverItems(first, "Shared title")).toEqual([]);
+  await ask.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(ask).toBeHidden();
   await expect(first.locator("#toast")).toHaveText("Added from share");
+  expect(await serverItems(first, "Shared title")).toEqual(["Shared title\nsee https://example.org/a"]);
   expect(new URL(first.url()).search).toBe("");
   await expect(other.locator("#items .item .text", { hasText: "Shared title" })).toHaveText("Shared title\nsee https://example.org/a");
   const shared = await other.locator("#items .file .name").allTextContents();
@@ -311,8 +320,8 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   expect(shared.indexOf("two.txt")).toBeLessThan(shared.indexOf("Grüße.txt"));
 
   // Any website can send a share too: a form on another site (127.0.0.1 is
-  // not localhost) that posts to /share is added like a share from an app.
-  // docs/threat-model.md lists this.
+  // not localhost) that posts to /share is asked about like a share from an
+  // app, and Discard keeps it off the server. docs/threat-model.md lists this.
   const shareURL = new URL("/share", first.url()).href;
   const site = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html");
@@ -322,22 +331,113 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
   const visitor = await context.newPage();
   await visitor.goto(`http://127.0.0.1:${(site.address() as AddressInfo).port}/`);
-  await expect(visitor.locator("#toast")).toHaveText("Added from share");
-  await expect(visitor.locator("#items .item .text", { hasText: "from another site" })).toHaveText("from another site");
+  await expect(visitor.locator("#share-ask h2")).toHaveText("Add this shared item?");
+  await expect(visitor.locator("#share-ask pre")).toHaveText("from another site");
+  await visitor.getByRole("button", { name: "Discard" }).click();
+  await expect(visitor.locator("#share-ask")).toBeHidden();
+  await expect(visitor.locator("#toast")).toHaveText("Share discarded");
+  expect(await serverItems(visitor, "from another site")).toEqual([]);
   await visitor.close();
   site.close();
 
-  // A share made while signed out waits and is added after sign-in.
+  // Shares made while signed out wait, and after sign-in each is asked
+  // about in turn, with only its own parts.
   await first.getByRole("button", { name: "Menu" }).click();
   await first.getByRole("button", { name: "Log out" }).click();
   await expect(first.locator("#view-login")).toBeVisible();
-  await share(first, { text: "shared while signed out" }, []);
+  const long = "w".repeat(300); // no other item holds a run of w
+  await share(first, { text: long }, [{ name: "early.txt", type: "text/plain", body: "early" }]);
+  await share(first, {}, [{ name: "late.txt", type: "text/plain", body: "late" }]);
   await expect(first.locator("#share-waiting")).toBeVisible();
   await expect(first.locator("#toast")).toBeHidden(); // the earlier toast is gone
   await first.getByRole("button", { name: "Sign in with passkey" }).click();
-  await expect(first.locator("#toast")).toBeVisible();
+  await expect(ask.locator("h2")).toHaveText("Add these 2 shared items?");
+  await expect(ask.locator("pre")).toHaveText(long);
+  await expect(ask.locator("li")).toHaveText(["early.txt (5 B)"]);
+  // Signing out and in again while the question waits shows it again, and
+  // no second review starts: the two answers below upload one item.
+  let itemPosts = 0;
+  const countItemPosts = (r: Request) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/items") itemPosts++;
+  };
+  first.on("request", countItemPosts);
+  await first.getByRole("button", { name: "Menu" }).click();
+  await first.getByRole("button", { name: "Log out" }).click();
+  await expect(first.locator("#share-waiting")).toBeVisible();
+  await first.getByRole("button", { name: "Sign in with passkey" }).click();
+  await expect(ask.locator("h2")).toHaveText("Add these 2 shared items?");
+  await expect(ask.locator("li")).toHaveText(["early.txt (5 B)"]);
+  // At phone width a long unbroken text fits on screen.
+  await first.setViewportSize({ width: 360, height: 740 });
+  expect(await first.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await first.setViewportSize({ width: 1280, height: 720 });
+  await ask.getByRole("button", { name: "Discard" }).click();
+  await expect(first.locator("#toast")).toHaveText("Share discarded");
+  await expect(ask.locator("h2")).toHaveText("Add this shared item?");
+  await expect(ask.locator("pre")).toBeHidden();
+  await expect(ask.locator("li")).toHaveText(["late.txt (4 B)"]);
+  await ask.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(ask).toBeHidden();
   await expect(first.locator("#toast")).toHaveText("Added from share");
-  await expect(first.locator("#items .item .text", { hasText: "shared while signed out" })).toBeVisible();
+  await expect(first.locator("#items .file .name", { hasText: "late.txt" })).toBeVisible();
+  first.off("request", countItemPosts);
+  expect(itemPosts).toBe(1);
+  expect(await serverItems(first, long)).toEqual([]);
+  expect(await serverItems(first, "early.txt")).toEqual([]);
+
+  // A double tap answers one question and touches nothing beneath it. The
+  // next question takes the place of the one before it, keeps at least its
+  // height, and has its buttons disabled for half a second; the last one
+  // stays in place for half a second after its answer. "tap one" is the
+  // taller question, so its Add spot is below the end of "tap two".
+  await share(first, { text: "tap one" }, [
+    { name: "tall-1.txt", type: "text/plain", body: "tall 1" },
+    { name: "tall-2.txt", type: "text/plain", body: "tall 2" },
+    { name: "tall-3.txt", type: "text/plain", body: "tall 3" },
+  ]);
+  await share(first, { text: "tap two" }, []);
+  await expect(ask.locator("pre")).toHaveText("tap one");
+  const addButton = ask.getByRole("button", { name: "Add", exact: true });
+  await expect(addButton).toBeEnabled();
+  const centre = async () => {
+    const b = (await addButton.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const spotOne = await centre();
+  let itemChanges = 0;
+  const countItemChanges = (r: Request) => {
+    if (r.method() !== "GET" && new URL(r.url()).pathname.startsWith("/api/items")) itemChanges++;
+  };
+  first.on("request", countItemChanges);
+  await first.mouse.click(spotOne.x, spotOne.y);
+  // The second tap comes once the next question shows, while its buttons
+  // are still disabled.
+  await expect
+    .poll(
+      () =>
+        first.evaluate(() =>
+          document.querySelector<HTMLButtonElement>("#share-add")!.disabled ? document.querySelector("#share-ask-text")!.textContent : "",
+        ),
+      { intervals: [20] },
+    )
+    .toBe("tap two");
+  expect(await first.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("#share-ask") !== null, spotOne)).toBe(true);
+  await first.mouse.click(spotOne.x, spotOne.y);
+  await expect(addButton).toBeEnabled();
+  await expect(ask.locator("pre")).toHaveText("tap two");
+  expect(await serverItems(first, "tap two")).toEqual([]);
+  // A double tap on the last question: the second tap lands on its
+  // disabled button, not on the cards that move up when it hides.
+  const spotTwo = await centre();
+  expect(spotTwo.y).toBeLessThan(spotOne.y);
+  await first.mouse.dblclick(spotTwo.x, spotTwo.y);
+  await expect(ask).toBeVisible();
+  await expect(addButton).toBeDisabled();
+  await expect(ask).toBeHidden();
+  first.off("request", countItemChanges);
+  expect(itemChanges).toBe(5); // "tap one" with its three files, and "tap two"
+  expect(await serverItems(first, "tap one")).toEqual(["tap one"]);
+  expect(await serverItems(first, "tap two")).toEqual(["tap two"]);
 
   // With no service worker, the server answers and the page says so.
   await first.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.unregister());
@@ -414,7 +514,38 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   // At phone width the Share buttons fit.
   await sharer.setViewportSize({ width: 360, height: 740 });
   expect(await sharer.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+  // While a question waits, its arrival line follows the clock. This step
+  // comes last: the fake clock covers every page of the context.
+  const later = await context.newPage();
+  await later.clock.install();
+  await later.goto("/");
+  await expect(later.locator("#view-main")).toBeVisible();
+  await expect
+    .poll(() => later.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.active?.state))
+    .toBe("activated");
+  await share(later, { text: "asked a while ago" }, []);
+  await expect(later.locator("#share-ask .when")).toHaveText("Shared just now");
+  await later.clock.fastForward("02:00:00");
+  await expect(later.locator("#share-ask .when")).toHaveText("Shared 2 h ago");
+  await later.getByRole("button", { name: "Discard" }).click();
+  await expect(later.locator("#toast")).toHaveText("Share discarded");
 });
+
+/**
+ * Asks the server for the items that match q, as the page's own fetch
+ * would, and returns their texts (or previews) and names. Fails on any
+ * status but 200.
+ */
+async function serverItems(page: Page, q: string): Promise<string[]> {
+  const { status, items } = await page.evaluate(async (q) => {
+    const res = await fetch("/api/items?q=" + encodeURIComponent(q));
+    const body = res.ok ? ((await res.json()) as { items: { text?: string; preview?: string; name?: string }[] }) : { items: [] };
+    return { status: res.status, items: body.items.map((it) => it.text ?? it.preview ?? it.name ?? "") };
+  }, q);
+  expect(status).toBe(200);
+  return items;
+}
 
 /** Submits a share form to /share, as Android's share sheet does. */
 async function share(page: Page, fields: Record<string, string>, files: { name: string; type: string; body: string }[]): Promise<void> {
