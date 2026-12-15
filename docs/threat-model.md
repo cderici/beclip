@@ -59,8 +59,9 @@ file is kept apart from it and from its backups.
 - **Logs:** BeClip's request log records the method, the route pattern,
   the status, the duration and the client IP. It never records item
   contents, notes or search text.
-- **Sensitive items:** they are blurred until tapped. They are deleted 15
-  minutes (`BECLIP_SENSITIVE_TTL`) after being marked, even when pinned.
+- **Sensitive items:** they are blurred until tapped; their note stays
+  readable. They are deleted 15 minutes (`BECLIP_SENSITIVE_TTL`) after
+  being marked, even when pinned.
 - **Backups:** they are off by default. `beclip admin backup` writes a
   snapshot that only the holder of an age identity can read.
 - **Audit log:** it records enrollment links made and used, passkeys

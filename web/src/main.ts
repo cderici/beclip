@@ -158,6 +158,7 @@ const icons = {
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>',
 };
 
 // ---- Main view -------------------------------------------------------
@@ -185,6 +186,12 @@ function render(): void {
   $("status-text").textContent = statusWords[controller.status];
   $("status").classList.toggle("down", controller.status !== "live");
 
+  // A note input or Note button loses its focus when its card is replaced
+  // or moved below; the focus (and the input's selection) comes back at
+  // the end, or later when the card comes back (see lostFocus).
+  const focused = focusedNote() ?? (document.activeElement === document.body ? lostFocus : null);
+  lostFocus = null;
+
   const items = controller.state.items;
   const wanted = new Set(items.map((it) => it.id));
   shareSlot.clearUnless(wanted);
@@ -211,6 +218,15 @@ function render(): void {
   $("items-section").hidden = rest.length === 0;
   place($("pinned"), pinned);
   place($("items"), rest);
+  if (focused) {
+    const li = rows.get(focused.id)?.li;
+    const el = li?.querySelector<HTMLInputElement | HTMLButtonElement>(focused.input ? ".note-input" : ".note-button");
+    if (!li) lostFocus = focused;
+    else if (el && document.activeElement !== el) {
+      el.focus();
+      if (el instanceof HTMLInputElement) el.setSelectionRange(focused.start, focused.end);
+    }
+  }
   // Until the first page arrives the list is unknown, not empty.
   $("loading").hidden = loaded;
   $("empty").hidden = !loaded || items.length > 0;
@@ -344,7 +360,7 @@ function renderItem(item: Item): HTMLLIElement {
   }
   if (item.sensitive) hideUntilRevealed(body);
 
-  // Bottom row: Pin and Delete on the left, Copy (Download for files) on the right.
+  // Bottom row: Pin, Note and Delete on the left, Copy (Download for files) on the right.
   const actions = document.createElement("div");
   actions.className = "actions";
   const spacer = document.createElement("span");
@@ -353,6 +369,7 @@ function renderItem(item: Item): HTMLLIElement {
     button("icon", item.pinned ? "Unpin" : "Pin", icons.pin, () => {
       api.patchItem(item.id, { pinned: !item.pinned }).catch((e) => toast(errorText(e)));
     }, item.pinned),
+    noteButton(item),
     button("icon danger", "Delete", icons.trash, () => {
       api.deleteItem(item.id).catch((e) => toast(errorText(e)));
     }),
@@ -361,10 +378,201 @@ function renderItem(item: Item): HTMLLIElement {
     item.kind === "file" ? downloadLink(item) : copyButton(item),
   );
 
-  li.append(head, body);
+  li.append(head);
+  const note = noteArea(item);
+  if (note) li.append(note);
+  li.append(body);
   if (more) li.append(more);
   li.append(actions);
   return li;
+}
+
+// ---- Notes -----------------------------------------------------------
+
+/**
+ * An open note editor: the text typed so far, and whether a save runs.
+ * While it runs, the editor can't change, be cancelled or save again.
+ */
+interface Draft {
+  text: string;
+  saving: boolean;
+}
+
+/**
+ * The open note editors by item ID. A card that is built again (a live
+ * update, a reload) shows its editor from here, so typing survives. A
+ * draft stays while its card is out of the list (a reload brings back only
+ * the first page; a search shows only matches) and goes on Save, Cancel
+ * and logout. IDs never come back, so a deleted item's draft never shows.
+ */
+const drafts = new Map<string, Draft>();
+
+/** Where a note input or Note button had focus, and the input's selection. */
+interface FocusedNote {
+  id: string;
+  input: boolean;
+  start: number;
+  end: number;
+}
+
+/**
+ * A focused note input or Note button whose card left the list. Its focus
+ * comes back when the card does, unless something else took the focus.
+ */
+let lostFocus: FocusedNote | null = null;
+
+/** The note part of a card: the editor while one is open, else the note, else nothing. */
+function noteArea(item: Item): HTMLElement | null {
+  const draft = drafts.get(item.id);
+  if (draft) return noteEditor(item.id, draft);
+  if (!item.note) return null;
+  const line = document.createElement("p");
+  line.className = "item-note";
+  line.innerHTML = icons.note;
+  const text = document.createElement("span");
+  text.textContent = item.note;
+  line.append(text);
+  return line;
+}
+
+function noteButton(item: Item): HTMLButtonElement {
+  return button("icon note-button", item.note ? "Edit note" : "Add note", icons.note, () => openNote(item.id), drafts.has(item.id));
+}
+
+function noteEditor(id: string, draft: Draft): HTMLDivElement {
+  const box = document.createElement("div");
+  box.className = "note-edit";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "note-input";
+  input.maxLength = 1000;
+  input.placeholder = "What is this for?";
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", "Note");
+  input.value = draft.text;
+  input.readOnly = draft.saving;
+  input.addEventListener("input", () => (draft.text = input.value));
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "Cancel";
+  cancel.disabled = draft.saving;
+  cancel.addEventListener("click", () => closeNote(id));
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "primary";
+  save.textContent = "Save";
+  save.disabled = draft.saving;
+  const onSave = () => {
+    if (draft.saving) return;
+    save.disabled = cancel.disabled = input.readOnly = true;
+    void saveNote(id, draft);
+  };
+  save.addEventListener("click", onSave);
+  input.addEventListener("keydown", (e) => {
+    // The Enter that ends an input method's composition doesn't save.
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      onSave();
+    } else if (e.key === "Escape" && $("menu").hidden && !draft.saving) {
+      // With the menu open, Escape closes the menu only.
+      e.preventDefault();
+      closeNote(id);
+    }
+  });
+  box.append(input, cancel, save);
+  return box;
+}
+
+function noteInput(id: string): HTMLInputElement | null {
+  return rows.get(id)?.li.querySelector<HTMLInputElement>(".note-input") ?? null;
+}
+
+/** The focused note input or Note button, if one has focus. */
+function focusedNote(): FocusedNote | null {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement) || !el.matches(".note-input, .note-button")) return null;
+  const id = el.closest<HTMLElement>(".item")?.dataset.id;
+  if (id === undefined) return null;
+  if (el instanceof HTMLInputElement) return { id, input: true, start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 };
+  return { id, input: false, start: 0, end: 0 };
+}
+
+/** Opens the editor of an item's note, or focuses it when it is open. */
+function openNote(id: string): void {
+  const row = rows.get(id);
+  if (!row) return;
+  if (!drafts.has(id)) {
+    drafts.set(id, { text: row.item.note ?? "", saving: false });
+    refreshNote(id);
+  }
+  const input = noteInput(id);
+  if (input) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+}
+
+/**
+ * True when the focus is in the item's note editor, on its Note button, or
+ * on no element (the body): then closing or reopening the editor may move
+ * it.
+ */
+function focusInNote(id: string): boolean {
+  const el = document.activeElement;
+  if (el === null || el === document.body) return true;
+  const li = rows.get(id)?.li;
+  return (noteInput(id)?.parentElement?.contains(el) ?? false) || (el.matches(".note-button") && li?.contains(el) === true);
+}
+
+/**
+ * Closes an item's note editor. The focus goes to its Note button, unless
+ * the user has moved it elsewhere (a save ends while they type elsewhere).
+ */
+function closeNote(id: string): void {
+  const moveFocus = focusInNote(id);
+  drafts.delete(id);
+  refreshNote(id);
+  if (moveFocus) rows.get(id)?.li.querySelector<HTMLButtonElement>(".note-button")?.focus();
+}
+
+/**
+ * Saves a note. The card shows the new note when its item.updated event
+ * arrives; the response isn't applied, because it may arrive after a newer
+ * event from another device. A failed save keeps the editor and its text.
+ */
+async function saveNote(id: string, draft: Draft): Promise<void> {
+  draft.saving = true;
+  try {
+    await api.patchItem(id, { note: draft.text });
+  } catch (e) {
+    draft.saving = false;
+    toast(errorText(e));
+    // The editor opens up again in place, so the input keeps its selection;
+    // it gets the focus unless the user has moved it elsewhere.
+    const input = drafts.get(id) === draft ? noteInput(id) : null;
+    if (input) {
+      input.readOnly = false;
+      for (const b of input.parentElement?.querySelectorAll("button") ?? []) b.disabled = false;
+      if (focusInNote(id)) input.focus();
+    }
+    return;
+  }
+  // The card may be gone, or built again with a new editor, meanwhile.
+  if (drafts.get(id) === draft) closeNote(id);
+}
+
+/**
+ * Puts a card's note part and Note button in step with its item and its
+ * draft, in place: the rest of the card (an expanded text, a revealed
+ * sensitive item) stays as it is.
+ */
+function refreshNote(id: string): void {
+  const row = rows.get(id);
+  if (!row) return;
+  row.li.querySelector(".item-note, .note-edit")?.remove();
+  const area = noteArea(row.item);
+  if (area) row.li.querySelector(".head")?.after(area);
+  row.li.querySelector(".note-button")?.replaceWith(noteButton(row.item));
 }
 
 // ---- Sharing to other apps -------------------------------------------
@@ -515,6 +723,9 @@ function startMain(): void {
 
 function stopMain(): void {
   controller.stop();
+  // After stop's render, which may remember a focused note in lostFocus.
+  drafts.clear();
+  lostFocus = null;
   shareSlot.clear();
   show("login");
 }
@@ -584,11 +795,10 @@ function wire(): void {
   // cells next to their text); otherwise its files are uploaded.
   document.addEventListener("paste", (e) => {
     if (views.main.hidden) return;
-    const target = e.target as HTMLElement | null;
+    const target = e.target instanceof Element ? e.target : null;
     const text = e.clipboardData?.getData("text/plain") ?? "";
     const files = [...(e.clipboardData?.files ?? [])];
-    if (target && (target.id === "search" || target.id === "enroll-label")) return;
-    if (target && target.id === "add-text") {
+    if (target?.id === "add-text") {
       // On a phone the text box is the only place to paste: files with no
       // text are uploaded, text goes into the box as usual.
       if (text === "" && files.length > 0) {
@@ -597,6 +807,8 @@ function wire(): void {
       }
       return;
     }
+    // Every other text field (search, device name, notes) takes its own pastes.
+    if (target?.closest("input, textarea")) return;
     if (text !== "") {
       e.preventDefault();
       void add(text);

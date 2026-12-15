@@ -60,7 +60,8 @@ export async function createFile(file: File): Promise<Item> {
   return (await call("POST", "/api/items", form)).json();
 }
 
-export async function patchItem(id: string, patch: { pinned?: boolean; sensitive?: boolean }): Promise<Item> {
+/** Changes flags or the note; an empty note removes it. */
+export async function patchItem(id: string, patch: { pinned?: boolean; sensitive?: boolean; note?: string }): Promise<Item> {
   return (await call("PATCH", `/api/items/${encodeURIComponent(id)}`, JSON.stringify(patch), "application/json")).json();
 }
 

@@ -25,7 +25,7 @@ async function clipboardText(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, sign in again, images, files, links, shares and sharing out", async ({ browser }) => {
+test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete, notes, sign in again, images, files, links, shares and sharing out", async ({ browser }) => {
   expect(enrollLink, "ENROLL_LINK must be set").toContain("/enroll#t=");
   const context = await browser.newContext();
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -135,6 +135,236 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await small.getByRole("button", { name: "Delete" }).click();
   await expect(second.locator("#items .item", { hasText: "pasted from e2e" })).toHaveCount(0);
   await expect(second.locator("#items .item")).toHaveCount(1);
+
+  // Notes: a note added on one tab shows on the other at once.
+  await first.getByLabel("New item").fill("https://example.com/report");
+  await first.getByRole("button", { name: "Add", exact: true }).click();
+  const linkFirst = first.locator(".item", { hasText: "https://example.com/report" });
+  const linkSecond = second.locator(".item", { hasText: "https://example.com/report" });
+  await expect(linkSecond).toHaveCount(1);
+  await linkFirst.getByRole("button", { name: "Add note" }).click();
+  await expect(linkFirst.getByLabel("Note", { exact: true })).toBeFocused();
+  await first.keyboard.type("for the March invoice");
+  await first.keyboard.press("Enter");
+  await expect(linkFirst.locator(".note-edit")).toHaveCount(0);
+  await expect(linkFirst.locator(".item-note")).toHaveText("for the March invoice");
+  await expect(linkSecond.locator(".item-note")).toHaveText("for the March invoice");
+
+  // Search finds the item by its note.
+  await second.getByLabel("Search").fill("march");
+  await expect(second.locator(".item")).toHaveCount(1);
+  await expect(second.locator(".item .item-note")).toHaveText("for the March invoice");
+  await second.getByLabel("Search").fill("");
+  await expect(second.locator(".item")).toHaveCount(2);
+
+  // An open editor keeps its text, focus and caret while the card is built
+  // again and moves: here the other tab pins the item.
+  await linkSecond.getByRole("button", { name: "Edit note" }).click();
+  const secondInput = second.getByLabel("Note", { exact: true });
+  await expect(secondInput).toBeFocused();
+  await expect(secondInput).toHaveValue("for the March invoice");
+  await second.keyboard.type(" (paid)");
+  await second.keyboard.press("Home");
+  await linkFirst.getByRole("button", { name: "Pin", exact: true }).click();
+  await expect(second.locator("#pinned .item")).toHaveCount(1);
+  await expect(second.locator("#pinned").getByLabel("Note", { exact: true })).toBeFocused();
+  await expect(secondInput).toHaveValue("for the March invoice (paid)");
+  expect(await secondInput.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 0]);
+
+  // A paste into the note goes into the note; it adds no item.
+  await second.evaluate(() => navigator.clipboard.writeText("Q1 "));
+  await second.keyboard.press("ControlOrMeta+V");
+  await expect(secondInput).toHaveValue("Q1 for the March invoice (paid)");
+  await second.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "pasted after the note");
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+  });
+  await expect(second.locator(".item", { hasText: "pasted after the note" })).toHaveCount(1);
+  await expect(second.locator(".item", { hasText: "Q1" })).toHaveCount(0);
+  await second.locator(".item", { hasText: "pasted after the note" }).getByRole("button", { name: "Delete" }).click();
+  await expect(second.locator(".item")).toHaveCount(2);
+
+  // Escape cancels: the note stays as it was, and focus goes to the Note button.
+  await secondInput.press("Escape");
+  await expect(linkSecond.locator(".note-edit")).toHaveCount(0);
+  await expect(linkSecond.locator(".item-note")).toHaveText("for the March invoice");
+  await expect(linkSecond.getByRole("button", { name: "Edit note" })).toBeFocused();
+
+  // A sensitive item's note stays readable while its text is blurred.
+  await linkFirst.getByRole("button", { name: /^Sensitive/ }).click();
+  await expect(linkSecond).toHaveClass(/sensitive/);
+  await expect(linkSecond.locator(".text")).toHaveClass(/reveal/);
+  expect(await linkSecond.locator(".item-note").evaluate((el) => getComputedStyle(el).filter)).toBe("none");
+  await expect(linkSecond.locator(".item-note")).toHaveText("for the March invoice");
+  // The card was built again; its Note button kept the focus from Escape.
+  await expect(linkSecond.getByRole("button", { name: "Edit note" })).toBeFocused();
+
+  // Saving an empty note removes it on both tabs.
+  await linkFirst.getByRole("button", { name: "Edit note" }).click();
+  await linkFirst.getByLabel("Note", { exact: true }).fill("");
+  await linkFirst.getByRole("button", { name: "Save" }).click();
+  await expect(linkSecond.locator(".item-note")).toHaveCount(0);
+  await expect(linkFirst.locator(".item-note")).toHaveCount(0);
+  await expect(linkFirst.getByRole("button", { name: "Add note" })).toBeVisible();
+
+  // The Enter that ends an input method's composition doesn't save. While
+  // a save runs, Cancel and Escape do nothing. A failed save keeps the
+  // editor and its text; the input gets the focus back only when the user
+  // hasn't moved it elsewhere.
+  const patchRoute = /\/api\/items\/[^/]+$/;
+  let patches = 0;
+  let failNow = () => {};
+  await first.route(patchRoute, async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    patches++;
+    await new Promise<void>((resolve) => (failNow = resolve));
+    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"boom"}' });
+  });
+  await linkFirst.getByRole("button", { name: "Add note" }).click();
+  const firstInput = linkFirst.getByLabel("Note", { exact: true });
+  await firstInput.fill("will fail");
+  const savedOnComposingEnter = await firstInput.evaluate((el: HTMLInputElement) => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+    return el.readOnly;
+  });
+  expect(savedOnComposingEnter).toBe(false);
+  await firstInput.press("Enter");
+  await expect.poll(() => patches).toBe(1);
+  await expect(linkFirst.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await firstInput.press("Escape");
+  await expect(linkFirst.locator(".note-edit")).toHaveCount(1);
+  await first.getByLabel("Search").click();
+  failNow();
+  await expect(first.locator("#toast")).toHaveText("boom");
+  await expect(linkFirst.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(linkFirst.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  await expect(first.getByLabel("Search")).toBeFocused();
+  await linkFirst.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => patches).toBe(2);
+  failNow();
+  await expect(linkFirst.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(firstInput).toHaveValue("will fail");
+  await expect(firstInput).toBeFocused();
+  await first.unroute(patchRoute);
+
+  // With the menu open, Escape closes only the menu. Cancel closes the
+  // editor and leaves the note as it was.
+  await first.getByRole("button", { name: "Menu" }).click();
+  await firstInput.focus();
+  await expect(first.locator("#menu")).toBeVisible();
+  await first.keyboard.press("Escape");
+  await expect(first.locator("#menu")).toBeHidden();
+  await expect(firstInput).toHaveValue("will fail");
+  await linkFirst.getByRole("button", { name: "Cancel" }).click();
+  await expect(linkFirst.locator(".note-edit")).toHaveCount(0);
+  await expect(linkFirst.locator(".item-note")).toHaveCount(0);
+  await expect(linkFirst.getByRole("button", { name: "Add note" })).toBeFocused();
+
+  // A reload of the list, which every stream reconnect does, keeps an open
+  // editor and its focus, also on a card beyond the first page: here a
+  // page holds one item, and the older item is on the second page.
+  const paged = await context.newPage();
+  await paged.setViewportSize({ width: 1280, height: 4000 });
+  await paged.addInitScript(() => {
+    const Native = window.EventSource;
+    const w = window as unknown as { streams: EventSource[] };
+    w.streams = [];
+    window.EventSource = class extends Native {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        w.streams.push(this);
+      }
+    };
+  });
+  let lists = 0;
+  await paged.route(/\/api\/items(\?|$)/, (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    lists++;
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    return route.continue({ url: url.toString() });
+  });
+  await paged.goto("/");
+  await expect(paged.locator("#status")).toHaveText("Live");
+  await expect(paged.locator(".item")).toHaveCount(2);
+  const older = paged.locator("#items .item");
+  await older.getByRole("button", { name: "Add note" }).click();
+  await paged.keyboard.type("draft on page 2");
+  const listsBefore = lists;
+  await paged.evaluate(() => {
+    const w = window as unknown as { streams: EventSource[] };
+    w.streams[w.streams.length - 1].onopen?.(new Event("open"));
+  });
+  // The reload fetches the first page, then the second one comes back.
+  await expect.poll(() => lists).toBeGreaterThanOrEqual(listsBefore + 2);
+  await expect(paged.locator(".item")).toHaveCount(2);
+  await expect(older.getByLabel("Note", { exact: true })).toHaveValue("draft on page 2");
+  await expect(older.getByLabel("Note", { exact: true })).toBeFocused();
+  await paged.close();
+
+  // When the live update arrives before the save's response, the editor
+  // still closes once the response arrives. Meanwhile the user types
+  // elsewhere, and the end of the save leaves that focus alone.
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await first.route(patchRoute, async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    const response = await route.fetch();
+    await released;
+    await route.fulfill({ response });
+  });
+  await linkFirst.getByRole("button", { name: "Add note" }).click();
+  await linkFirst.getByLabel("Note", { exact: true }).fill("held save");
+  await linkFirst.getByRole("button", { name: "Save" }).click();
+  await expect(linkFirst.getByRole("button", { name: "Edit note" })).toBeVisible();
+  await expect(linkFirst.locator(".note-edit")).toHaveCount(1);
+  await expect(linkFirst.getByRole("button", { name: "Save" })).toBeDisabled();
+  const newItem = first.getByLabel("New item");
+  await newItem.click();
+  await first.keyboard.type("abc");
+  release();
+  await expect(linkFirst.locator(".note-edit")).toHaveCount(0);
+  await expect(linkFirst.locator(".item-note")).toHaveText("held save");
+  await first.keyboard.type("def");
+  await expect(newItem).toHaveValue("abcdef");
+  await expect(newItem).toBeFocused();
+  await newItem.fill("");
+  await first.unroute(patchRoute);
+
+  // A save that ends while its card's Note button has the focus leaves the
+  // focus on that button.
+  let releaseAgain = () => {};
+  const releasedAgain = new Promise<void>((resolve) => (releaseAgain = resolve));
+  await first.route(patchRoute, async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    const response = await route.fetch();
+    await releasedAgain;
+    await route.fulfill({ response });
+  });
+  await linkFirst.getByRole("button", { name: "Edit note" }).click();
+  await linkFirst.getByLabel("Note", { exact: true }).fill("held again");
+  await linkFirst.getByLabel("Note", { exact: true }).press("Enter");
+  await linkFirst.getByRole("button", { name: "Edit note" }).focus();
+  releaseAgain();
+  await expect(linkFirst.locator(".item-note")).toHaveText("held again");
+  await expect(linkFirst.locator(".note-edit")).toHaveCount(0);
+  await expect(linkFirst.getByRole("button", { name: "Edit note" })).toBeFocused();
+  await first.unroute(patchRoute);
+  await linkFirst.getByRole("button", { name: "Delete" }).click();
+  await expect(linkSecond).toHaveCount(0);
+
+  // After a sign-out while a Note button has focus, the next sign-in doesn't
+  // give that card the focus back. Here the session ends on the server, the
+  // page finds it gone, and the sign-in doesn't move the focus (as in
+  // browsers where a click doesn't focus a button).
+  const bigNote = first.locator("#items .item").getByRole("button", { name: "Add note" });
+  await bigNote.focus();
+  await first.evaluate(() => fetch("/auth/logout", { method: "POST" }));
+  await expect(first.locator("#view-login")).toBeVisible();
+  await first.evaluate(() => document.getElementById("login-button")!.click());
+  await expect(first.locator("#items .item")).toHaveCount(1);
+  await expect(bigNote).not.toBeFocused();
 
   // Log out, then sign in with the passkey from a fresh page load.
   await first.getByRole("button", { name: "Menu" }).click();

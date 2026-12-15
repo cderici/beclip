@@ -14,6 +14,8 @@ export interface Item {
   preview?: string;
   /** File name of an image or file. */
   name?: string;
+  /** The user's note; absent when there is none. */
+  note?: string;
 }
 
 export type ItemEvent =

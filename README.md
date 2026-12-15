@@ -26,8 +26,10 @@ clipboard: move it fast, keep it sealed.
   so other apps can send it text, links, images and files. Where the
   browser has a share sheet, each card has a Share button.
 - **Live:** every open page shows new items at once.
+- **Notes:** a one-line note on any item says what it is for. Search
+  finds items by their notes too.
 - **Sensitive items:** blurred until tapped, and deleted 15 minutes after
-  being marked.
+  being marked. Their note stays readable.
 - **Passkeys only:** no passwords. A signed-in device can add another one.
 - **Encrypted at rest:** item contents, file names and notes are encrypted
   with a key kept outside the data folder. Backups are encrypted with

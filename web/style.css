@@ -293,6 +293,21 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .item .file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .item .file .type { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 .76rem/1 var(--f-mono); color: var(--faint); }
 
+/* The note under the top row, and its editor. */
+.item .item-note {
+  display: flex; align-items: flex-start; gap: 6px; margin: -2px 0 8px;
+  font-size: .86rem; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere;
+}
+.item .item-note svg { width: 14px; height: 14px; flex: none; margin-top: .15em; color: var(--accent); }
+.item .note-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.item .note-edit input {
+  flex: 1 1 12rem; min-width: 0; padding: 7px 10px; font-size: .9rem;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.item .note-edit input:focus { border-color: color-mix(in oklab, var(--glow) 55%, var(--line)); }
+.item .note-edit button { min-height: 36px; padding: 8px 12px; font-size: .88rem; }
+.item .note-edit button:disabled { opacity: .5; box-shadow: none; }
+
 .more {
   min-height: 32px; padding: 6px 0;
   font: 500 .78rem/1 var(--f-mono); letter-spacing: .06em; color: var(--glow);

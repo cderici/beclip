@@ -86,15 +86,16 @@ GET    /healthz   /readyz
 
 ## Frontend
 
-- Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, delete and a sensitive toggle, plus there's a search box.
+- Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, note, delete and a sensitive toggle, plus there's a search box.
 - **Adding:** a paste anywhere on the page adds an item (its text when the clipboard has text, otherwise its images and files), drag-and-drop adds images and files, and a text box covers mobile (images and files pasted into it are uploaded).
 - **Cards:** images show inline; files show their name and type with a **Download** button instead of **Copy**; links in text open in a new tab. Where the browser has a share sheet (Chrome on Android, Windows and macOS; not Linux), each card has a **Share** button: text up to 120 KiB as text, longer text as a .txt file, images and files as files. Chrome shares only images, audio, video, PDF and text-like files, so other types say so before anything is downloaded.
 - **Copy rules (iOS Safari is strict about user gestures):**
   - Text up to 64 KB is inlined in the list response, so `navigator.clipboard.writeText()` runs synchronously inside the click.
   - Larger text and images use `new ClipboardItem({type: fetchPromise})`. Safari accepts a promise here.
   - Images are copied as `image/png`, the only image type that browsers write reliably; other image types are converted in the browser first. Other file kinds are downloaded, not copied.
+- **Notes:** the note button opens a one-line editor on the card; the saved note shows under the card's top line on every device, and search matches it. An open editor keeps its text and focus through live updates of its card.
 - Live updates arrive over SSE, so every open tab sees new items instantly. The header shows whether the stream is live.
-- **Look:** dark only: deep navy panels with orange marks and cyan light; long items are clamped behind "Show more", sensitive items are blurred until tapped. The fonts (Inter, Geist, JetBrains Mono, under the SIL Open Font License) are served by BeClip itself.
+- **Look:** dark only: deep navy panels with orange marks and cyan light; long items are clamped behind "Show more", sensitive items are blurred until tapped, but their note stays readable. The fonts (Inter, Geist, JetBrains Mono, under the SIL Open Font License) are served by BeClip itself.
 - A web app manifest with icons makes BeClip installable from the browser's menu (Chrome needs no service worker for that; its automatic install prompt does, and BeClip does nothing offline anyway).
 - **Sharing from Android:** the manifest's `share_target` puts BeClip in the share sheet for text, links, images and any file. A service worker scoped to `/share` keeps each share in Cache Storage and sends the app to its page. Any website can post to `/share` too, so the page first shows what arrived and when, and asks "Add this shared item?". The page uploads the share with the user's session, so Android's request needs no cookie. It uploads only after Add. Discard deletes the share. The worker controls no page and caches nothing else. A share made while signed out waits and is asked about after sign-in. When an upload is interrupted, the share's remaining parts are asked about again on the next start. Only an item the server refuses is dropped, with a message.
 
