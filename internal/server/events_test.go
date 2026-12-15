@@ -131,6 +131,10 @@ func TestStreamCarriesChangesToOtherSessions(t *testing.T) {
 	if got, want := s.nextEvent(t), "item.updated "+strings.TrimSuffix(patched.body, "\n"); got != want {
 		t.Fatalf("updated event\n got %s\nwant %s", got, want)
 	}
+	noted := writer.do("PATCH", "/api/items/"+item.ID, "application/json", `{"note":"for later"}`)
+	if got, want := s.nextEvent(t), "item.updated "+strings.TrimSuffix(noted.body, "\n"); got != want || !strings.Contains(got, `"note":"for later"`) {
+		t.Fatalf("note event\n got %s\nwant %s", got, want)
+	}
 	writer.do("DELETE", "/api/items/"+item.ID, "", "")
 	if got := s.nextEvent(t); got != `item.deleted {"ids":["`+item.ID+`"]}` {
 		t.Fatalf("deleted event %s", got)

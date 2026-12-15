@@ -193,6 +193,65 @@ func TestUpdateDeleteAndClear(t *testing.T) {
 	}
 }
 
+// TestNotesOverHTTP checks that PATCH sets, changes and removes a note,
+// that the list and a re-added item carry it, and that a note over the
+// limit is refused without changing anything.
+func TestNotesOverHTTP(t *testing.T) {
+	a := newApp(t)
+	c := a.loggedIn()
+	item := decode[itemJSON](t, c.push("https://example.com/x").body)
+	patch := func(body string) response {
+		return c.do("PATCH", "/api/items/"+item.ID, "application/json", body)
+	}
+	listed := func() itemJSON {
+		t.Helper()
+		l := decode[listResp](t, c.do("GET", "/api/items", "", "").body)
+		if len(l.Items) != 1 {
+			t.Fatalf("list %+v", l)
+		}
+		return l.Items[0]
+	}
+
+	res := patch(`{"note":" invoice for March "}`)
+	if got := decode[itemJSON](t, res.body); res.code != 200 || got.Note != "invoice for March" {
+		t.Fatalf("set: %d %s", res.code, res.body)
+	}
+	if got := listed(); got.Note != "invoice for March" || got.Pinned {
+		t.Fatalf("listed %+v", got)
+	}
+	res = patch(`{"pinned":true,"note":"paid"}`)
+	if got := decode[itemJSON](t, res.body); res.code != 200 || got.Note != "paid" || !got.Pinned {
+		t.Fatalf("change with pin: %d %s", res.code, res.body)
+	}
+
+	over := strings.Repeat("é", 1001)
+	res = patch(`{"pinned":false,"note":"` + over + `"}`)
+	if res.code != 400 || !strings.Contains(res.body, "the note is too long (at most 1000 characters)") {
+		t.Fatalf("too long: %d %s", res.code, res.body)
+	}
+	if got := listed(); got.Note != "paid" || !got.Pinned {
+		t.Fatalf("a refused PATCH changed the item: %+v", got)
+	}
+
+	// Adding the same content again keeps the note.
+	res = c.push("https://example.com/x")
+	if got := decode[itemJSON](t, res.body); res.code != 200 || got.Note != "paid" {
+		t.Fatalf("bump: %d %s", res.code, res.body)
+	}
+	item = listed()
+
+	res = patch(`{"note":""}`)
+	if res.code != 200 || strings.Contains(res.body, `"note"`) {
+		t.Fatalf("remove: %d %s", res.code, res.body)
+	}
+	if got := listed(); got.Note != "" {
+		t.Fatalf("listed after removal %+v", got)
+	}
+	if res := patch(`{"note":5}`); res.code != 400 {
+		t.Fatalf("a number as note: %d", res.code)
+	}
+}
+
 func TestOtherUsersItemsAreInvisible(t *testing.T) {
 	a := newApp(t)
 	owner := a.loggedIn()
@@ -216,6 +275,9 @@ func TestOtherUsersItemsAreInvisible(t *testing.T) {
 	}
 	if res := other.do("DELETE", "/api/items/"+item.ID, "", ""); res.code != 404 {
 		t.Fatalf("other user's delete: %d", res.code)
+	}
+	if res := other.do("PATCH", "/api/items/"+item.ID, "application/json", `{"note":"x"}`); res.code != 404 {
+		t.Fatalf("other user's note: %d", res.code)
 	}
 }
 

@@ -34,8 +34,8 @@ func userVersion(t *testing.T, d *DB) int {
 
 func TestMigrateFromEmpty(t *testing.T) {
 	d, _ := openTemp(t)
-	if got := userVersion(t, d); got != 3 || SchemaVersion() != 3 {
-		t.Fatalf("user_version %d, SchemaVersion %d, want 3", got, SchemaVersion())
+	if got := userVersion(t, d); got != 4 || SchemaVersion() != 4 {
+		t.Fatalf("user_version %d, SchemaVersion %d, want 4", got, SchemaVersion())
 	}
 	rows, err := d.sql.Query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
 	if err != nil {

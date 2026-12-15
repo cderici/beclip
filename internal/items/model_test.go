@@ -30,6 +30,7 @@ type mItem struct {
 	pinned    bool
 	sensitive bool
 	expires   time.Time
+	note      string
 }
 
 func (m *model) live(now time.Time) []mItem {
@@ -96,8 +97,8 @@ func (m *model) sweep(now time.Time) {
 	m.list = kept
 }
 
-func describe(text string, pinned, sensitive bool, expires time.Time) string {
-	return fmt.Sprintf("%s/p=%v/s=%v/e=%d", text, pinned, sensitive, expires.UnixMilli())
+func describe(text string, pinned, sensitive bool, expires time.Time, note string) string {
+	return fmt.Sprintf("%s/p=%v/s=%v/e=%d/n=%s", text, pinned, sensitive, expires.UnixMilli(), note)
 }
 
 // ordered returns live items in list order: pinned first, then newest
@@ -129,7 +130,7 @@ func (it mItem) label() string {
 func (m *model) visible(now time.Time) []string {
 	var out []string
 	for _, it := range m.ordered(now) {
-		out = append(out, describe(it.label(), it.pinned, it.sensitive, it.expires))
+		out = append(out, describe(it.label(), it.pinned, it.sensitive, it.expires, it.note))
 	}
 	return out
 }
@@ -141,7 +142,7 @@ func describeViews(vs []items.View) []string {
 		if v.Kind != items.KindText {
 			label = "file:" + v.Name
 		}
-		out = append(out, describe(label, v.Pinned, v.Sensitive, v.ExpiresAt))
+		out = append(out, describe(label, v.Pinned, v.Sensitive, v.ExpiresAt, v.Note))
 	}
 	return out
 }
@@ -150,7 +151,8 @@ func describeViews(vs []items.View) []string {
 // real service (real SQLite, sealing and hub, fake clock) and the model,
 // and compares the full ordered list after every step. Listing walks the
 // pages with a random page size, so it also checks cursor pagination; a
-// random search checks Search against a plain filter.
+// random search checks Search against a plain filter of texts, file names
+// and notes.
 func TestServiceMatchesModel(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		cfg := items.Config{RetentionItems: 2, RetentionDays: 1, SensitiveTTL: 15 * time.Minute, MaxTextBytes: 1 << 20, MaxFileBytes: 1 << 20}
@@ -163,6 +165,11 @@ func TestServiceMatchesModel(t *testing.T) {
 		m := &model{cfg: cfg}
 		ctx := context.Background()
 		texts := []string{"a", "b", "c", "Ab", "d", "e"}
+		// Notes as sent and as stored, so the model doesn't restate the
+		// normalization. The queries below match some of them.
+		noteCases := []struct{ sent, stored string }{
+			{"", ""}, {" ab \n", "ab"}, {"x\tB", "x B"}, {"   ", ""}, {"zz", "zz"},
+		}
 
 		// idOf finds an item's ID by its place in the list, which the
 		// check after every step keeps equal to the model's order.
@@ -182,7 +189,7 @@ func TestServiceMatchesModel(t *testing.T) {
 		steps := rapid.IntRange(1, 40).Draw(rt, "steps")
 		for range steps {
 			now := e.clock.Now()
-			switch op := rapid.IntRange(0, 9).Draw(rt, "op"); op {
+			switch op := rapid.IntRange(0, 10).Draw(rt, "op"); op {
 			case 0, 1: // create
 				text := rapid.SampledFrom(texts).Draw(rt, "text")
 				if _, _, err := e.svc.Create(ctx, e.user, "web", []byte(text)); err != nil {
@@ -242,6 +249,14 @@ func TestServiceMatchesModel(t *testing.T) {
 					rt.Fatal(err)
 				}
 				m.sweep(now)
+			case 10: // set, change or remove a note
+				if i, ok := pickLive(rt); ok {
+					n := rapid.SampledFrom(noteCases).Draw(rt, "note")
+					if _, err := e.svc.Update(ctx, e.user, idOf(m.list[i].key), items.Patch{Note: &n.sent}); err != nil {
+						rt.Fatal(err)
+					}
+					m.list[i].note = n.stored
+				}
 			}
 
 			now = e.clock.Now()
@@ -271,8 +286,8 @@ func TestServiceMatchesModel(t *testing.T) {
 				if it.name != "" {
 					matched = it.name
 				}
-				if strings.Contains(strings.ToLower(matched), strings.ToLower(q)) {
-					wantFound = append(wantFound, describe(it.label(), it.pinned, it.sensitive, it.expires))
+				if strings.Contains(strings.ToLower(matched), strings.ToLower(q)) || strings.Contains(strings.ToLower(it.note), strings.ToLower(q)) {
+					wantFound = append(wantFound, describe(it.label(), it.pinned, it.sensitive, it.expires, it.note))
 				}
 			}
 			if gotFound := describeViews(found); !slices.Equal(gotFound, wantFound) {

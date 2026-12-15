@@ -29,8 +29,8 @@ clipboard: move it fast, keep it sealed.
 - **Sensitive items:** blurred until tapped, and deleted 15 minutes after
   being marked.
 - **Passkeys only:** no passwords. A signed-in device can add another one.
-- **Encrypted at rest:** item contents and file names are encrypted with a
-  key kept outside the data folder. Backups are encrypted with
+- **Encrypted at rest:** item contents, file names and notes are encrypted
+  with a key kept outside the data folder. Backups are encrypted with
   [age](https://age-encryption.org).
 
 ## Running it

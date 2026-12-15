@@ -34,6 +34,10 @@ const (
 	PreviewMax = 1 << 10
 )
 
+// MaxNoteRunes is the longest note Update accepts, in characters after
+// normalization (see normalizeNote).
+const MaxNoteRunes = 1000
+
 // Event types.
 const (
 	EventCreated = "item.created"
@@ -47,6 +51,7 @@ var (
 	ErrTooLarge    = errors.New("items: content too large")
 	ErrNotFound    = errors.New("items: not found")
 	ErrBadLimit    = errors.New("items: limit must be at least 1")
+	ErrNoteTooLong = errors.New("items: note too long")
 )
 
 // Record is an item as stored: the content is sealed.
@@ -65,6 +70,8 @@ type Record struct {
 	ExpiresAt time.Time // zero: never
 	// Name is the sealed file name of an image or file, nil for text.
 	Name []byte
+	// Note is the sealed note, nil when the item has none.
+	Note []byte
 }
 
 // Ref names one item of one user.
@@ -98,10 +105,13 @@ type TxRepo interface {
 	// Insert adds r; file is the sealed bytes of an image or file, nil for text.
 	Insert(r Record, file []byte) error
 	// Rekey replaces the item oldID with r (new ID, time, seal, expiry,
-	// name and MIME); file replaces the sealed bytes of an image or file.
+	// name, note and MIME); file replaces the sealed bytes of an image or
+	// file.
 	Rekey(oldID string, r Record, file []byte) error
 	Get(userID int64, id string, now time.Time) (Record, error)
 	SetFlags(userID int64, id string, pinned, sensitive bool, expiresAt time.Time) error
+	// SetNote replaces the sealed note of an item; nil removes it.
+	SetNote(userID int64, id string, note []byte) error
 	Delete(userID int64, id string, now time.Time) (bool, error)
 	DeleteUnpinned(userID int64, now time.Time) ([]string, error)
 	// DeleteExpired removes items with ExpiresAt <= now, pinned or not.
@@ -154,6 +164,7 @@ type View struct {
 	Preview   string
 	Inline    bool   // Text is set
 	Name      string // file name of an image or file
+	Note      string // "" when the item has no note
 }
 
 // Config holds the retention and size rules.
@@ -206,6 +217,11 @@ func aad(id string, userID int64) []byte {
 // nameAAD binds a sealed file name to its item, apart from its content.
 func nameAAD(id string, userID int64) []byte {
 	return append(aad(id, userID), "|name"...)
+}
+
+// noteAAD binds a sealed note to its item, apart from its content and name.
+func noteAAD(id string, userID int64) []byte {
+	return append(aad(id, userID), "|note"...)
 }
 
 func (s *Service) mac(kind string, content []byte) []byte {
@@ -307,7 +323,7 @@ func cleanName(name string) string {
 
 // add stores content as a new item, or bumps the user's item with the same
 // content: it gets a new ID and time, the new name and type, and a fresh
-// seal. name is empty for text.
+// seal; it keeps its flags and its note. name is empty for text.
 func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType, name string, content []byte) (v View, bumped bool, err error) {
 	mac := s.mac(kind, content)
 
@@ -323,11 +339,21 @@ func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType
 		id, created := s.ids.next(now)
 		var mine []Event
 		var rec Record
+		var note string
 		if found {
 			rec = old
 			rec.ID, rec.CreatedAt, rec.MIME = id, created, mediaType
 			if rec.Sensitive {
 				rec.ExpiresAt = now.Add(s.cfg.SensitiveTTL)
+			}
+			// The note is sealed under the item's ID, which changes.
+			if old.Note != nil {
+				plain, err := s.seal.Open(old.Note, noteAAD(old.ID, userID))
+				if err != nil {
+					return err
+				}
+				note = string(plain)
+				rec.Note = s.seal.Seal(plain, noteAAD(rec.ID, userID))
 			}
 		} else {
 			rec = Record{
@@ -338,12 +364,12 @@ func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType
 		var file []byte
 		if kind == KindText {
 			rec.Sealed = s.seal.Seal(content, aad(rec.ID, userID))
-			v = textView(rec, content)
+			v = textView(rec, content, note)
 		} else {
 			rec.Sealed = []byte{}
 			rec.Name = s.seal.Seal([]byte(name), nameAAD(rec.ID, userID))
 			file = s.seal.Seal(content, aad(rec.ID, userID))
-			v = fileView(rec, name)
+			v = fileView(rec, name, note)
 		}
 		if found {
 			if err := tx.Rekey(old.ID, rec, file); err != nil {
@@ -371,15 +397,45 @@ func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType
 	return v, bumped, nil
 }
 
-// Patch changes flags; nil fields stay as they are.
+// Patch changes flags and the note; nil fields stay as they are.
 type Patch struct {
 	Pinned    *bool
 	Sensitive *bool
+	// Note replaces the note. Empty after normalization, it removes it.
+	Note *string
+}
+
+// normalizeNote makes a note one line: every control character (newlines
+// and tabs too) and every line or paragraph separator becomes a space,
+// then surrounding white space is trimmed. The limit applies to the result.
+func normalizeNote(note string) (string, error) {
+	if !utf8.ValidString(note) {
+		return "", ErrInvalidUTF8
+	}
+	note = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, note))
+	if utf8.RuneCountInString(note) > MaxNoteRunes {
+		return "", ErrNoteTooLong
+	}
+	return note, nil
 }
 
 // Update applies p to a live item. Marking an item sensitive starts its
-// expiry clock; unmarking it clears the expiry.
+// expiry clock; unmarking it clears the expiry. A patch with an invalid
+// note changes nothing.
 func (s *Service) Update(ctx context.Context, userID int64, id string, p Patch) (View, error) {
+	var newNote *string
+	if p.Note != nil {
+		n, err := normalizeNote(*p.Note)
+		if err != nil {
+			return View{}, err
+		}
+		newNote = &n
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -390,24 +446,44 @@ func (s *Service) Update(ctx context.Context, userID int64, id string, p Patch) 
 		if err != nil {
 			return err
 		}
+		flags := false
 		if p.Pinned != nil && *p.Pinned != rec.Pinned {
-			rec.Pinned, changed = *p.Pinned, true
+			rec.Pinned, flags = *p.Pinned, true
 		}
 		if p.Sensitive != nil && *p.Sensitive != rec.Sensitive {
-			rec.Sensitive, changed = *p.Sensitive, true
+			rec.Sensitive, flags = *p.Sensitive, true
 			if rec.Sensitive {
 				rec.ExpiresAt = now.Add(s.cfg.SensitiveTTL)
 			} else {
 				rec.ExpiresAt = time.Time{}
 			}
 		}
-		if changed {
+		if flags {
 			if err := tx.SetFlags(userID, id, rec.Pinned, rec.Sensitive, rec.ExpiresAt); err != nil {
 				return err
 			}
 		}
-		v, err = s.view(rec)
-		return err
+		changed = flags
+		note, err := s.openNote(rec)
+		if err != nil {
+			return err
+		}
+		if newNote != nil && *newNote != note {
+			note, rec.Note = *newNote, nil
+			if note != "" {
+				rec.Note = s.seal.Seal([]byte(note), noteAAD(rec.ID, userID))
+			}
+			if err := tx.SetNote(userID, id, rec.Note); err != nil {
+				return err
+			}
+			changed = true
+		}
+		content, err := s.open(rec)
+		if err != nil {
+			return err
+		}
+		v = s.viewWith(rec, content, note)
+		return nil
 	})
 	if err != nil {
 		return View{}, err
@@ -536,10 +612,10 @@ func (s *Service) List(ctx context.Context, userID int64, after *Cursor, limit i
 }
 
 // Search returns up to limit live items that sort after the cursor and
-// whose text (for images and files: name) contains q under Unicode simple
-// case folding, in list order, and the cursor for the next page (nil when
-// there is none). Contents are encrypted, so each candidate is opened and
-// matched in memory.
+// whose text (for images and files: name) or note contains q under Unicode
+// simple case folding, in list order, and the cursor for the next page
+// (nil when there is none). Contents and notes are encrypted, so each
+// candidate is opened and matched in memory.
 func (s *Service) Search(ctx context.Context, userID int64, q string, after *Cursor, limit int) ([]View, *Cursor, error) {
 	if limit < 1 {
 		return nil, nil, ErrBadLimit
@@ -553,14 +629,18 @@ func (s *Service) Search(ctx context.Context, userID int64, q string, after *Cur
 		if err != nil {
 			return false, err
 		}
-		if !strings.Contains(fold(string(content)), needle) {
+		note, err := s.openNote(r)
+		if err != nil {
+			return false, err
+		}
+		if !strings.Contains(fold(string(content)), needle) && !strings.Contains(fold(note), needle) {
 			return true, nil
 		}
 		if len(views) == limit {
 			next = cursorOf(last)
 			return false, nil
 		}
-		views = append(views, s.viewWith(r, content))
+		views = append(views, s.viewWith(r, content, note))
 		last = r
 		return true, nil
 	})
@@ -582,7 +662,11 @@ func (s *Service) Raw(ctx context.Context, userID int64, id string) (View, []byt
 		if err != nil {
 			return View{}, nil, err
 		}
-		return textView(r, content), content, nil
+		note, err := s.openNote(r)
+		if err != nil {
+			return View{}, nil, err
+		}
+		return textView(r, content, note), content, nil
 	}
 	v, err := s.view(r)
 	if err != nil {
@@ -599,8 +683,8 @@ func (s *Service) Raw(ctx context.Context, userID int64, id string) (View, []byt
 	return v, content, nil
 }
 
-// open returns what search matches: a text item's content, or the name of
-// an image or file. It never reads file bytes.
+// open returns what search matches besides the note: a text item's
+// content, or the name of an image or file. It never reads file bytes.
 func (s *Service) open(r Record) ([]byte, error) {
 	if r.Kind == KindText {
 		return s.seal.Open(r.Sealed, aad(r.ID, r.UserID))
@@ -608,20 +692,33 @@ func (s *Service) open(r Record) ([]byte, error) {
 	return s.seal.Open(r.Name, nameAAD(r.ID, r.UserID))
 }
 
+// openNote returns the note of an item, "" when it has none.
+func (s *Service) openNote(r Record) (string, error) {
+	if r.Note == nil {
+		return "", nil
+	}
+	b, err := s.seal.Open(r.Note, noteAAD(r.ID, r.UserID))
+	return string(b), err
+}
+
 func (s *Service) view(r Record) (View, error) {
 	b, err := s.open(r)
 	if err != nil {
 		return View{}, err
 	}
-	return s.viewWith(r, b), nil
+	note, err := s.openNote(r)
+	if err != nil {
+		return View{}, err
+	}
+	return s.viewWith(r, b, note), nil
 }
 
-// viewWith builds the view from what open returned.
-func (s *Service) viewWith(r Record, opened []byte) View {
+// viewWith builds the view from what open and openNote returned.
+func (s *Service) viewWith(r Record, opened []byte, note string) View {
 	if r.Kind == KindText {
-		return textView(r, opened)
+		return textView(r, opened, note)
 	}
-	return fileView(r, string(opened))
+	return fileView(r, string(opened), note)
 }
 
 func (s *Service) publish(userID int64, evs []Event) {
@@ -630,22 +727,22 @@ func (s *Service) publish(userID int64, evs []Event) {
 	}
 }
 
-func baseView(r Record) View {
+func baseView(r Record, note string) View {
 	return View{
 		ID: r.ID, Kind: r.Kind, MIME: r.MIME, Size: r.Size, CreatedAt: r.CreatedAt,
-		Pinned: r.Pinned, Sensitive: r.Sensitive, ExpiresAt: r.ExpiresAt,
+		Pinned: r.Pinned, Sensitive: r.Sensitive, ExpiresAt: r.ExpiresAt, Note: note,
 	}
 }
 
 // fileView is the view of an image or file: its name, no text.
-func fileView(r Record, name string) View {
-	v := baseView(r)
+func fileView(r Record, name, note string) View {
+	v := baseView(r, note)
 	v.Name = name
 	return v
 }
 
-func textView(r Record, content []byte) View {
-	v := baseView(r)
+func textView(r Record, content []byte, note string) View {
+	v := baseView(r, note)
 	if len(content) <= InlineMax {
 		v.Text, v.Inline = string(content), true
 	} else {

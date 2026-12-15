@@ -32,6 +32,7 @@ type itemJSON struct {
 	Text      *string `json:"text,omitempty"`
 	Preview   *string `json:"preview,omitempty"`
 	Name      string  `json:"name,omitempty"`
+	Note      string  `json:"note,omitempty"`
 }
 
 func formatTime(t time.Time) string {
@@ -41,7 +42,7 @@ func formatTime(t time.Time) string {
 func toJSON(v items.View) itemJSON {
 	j := itemJSON{
 		ID: v.ID, Kind: v.Kind, MIME: v.MIME, Size: v.Size,
-		CreatedAt: formatTime(v.CreatedAt), Pinned: v.Pinned, Sensitive: v.Sensitive,
+		CreatedAt: formatTime(v.CreatedAt), Pinned: v.Pinned, Sensitive: v.Sensitive, Note: v.Note,
 	}
 	if !v.ExpiresAt.IsZero() {
 		e := formatTime(v.ExpiresAt)
@@ -90,6 +91,8 @@ func (s *srv) itemError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "the item is not valid UTF-8 text")
 	case errors.Is(err, items.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "the item is too large")
+	case errors.Is(err, items.ErrNoteTooLong):
+		writeError(w, http.StatusBadRequest, "the note is too long (at most "+strconv.Itoa(items.MaxNoteRunes)+" characters)")
 	default:
 		s.Log.Error("item request failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -270,14 +273,15 @@ func (s *srv) rawItem(w http.ResponseWriter, r *http.Request) {
 
 func (s *srv) updateItem(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Pinned    *bool `json:"pinned"`
-		Sensitive *bool `json:"sensitive"`
+		Pinned    *bool   `json:"pinned"`
+		Sensitive *bool   `json:"sensitive"`
+		Note      *string `json:"note"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	v, err := s.Items.Update(r.Context(), sessionFrom(r.Context()).UserID, r.PathValue("id"),
-		items.Patch{Pinned: req.Pinned, Sensitive: req.Sensitive})
+		items.Patch{Pinned: req.Pinned, Sensitive: req.Sensitive, Note: req.Note})
 	if err != nil {
 		s.itemError(w, err)
 		return

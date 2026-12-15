@@ -6,7 +6,7 @@ protects, against whom, and what it doesn't protect.
 
 ## What is at stake
 
-- Item contents: text, images, files and file names.
+- Item contents: text, images, files, file names and notes.
 - Access: the passkeys, and the sessions of signed-in devices.
 - The key file, which encrypts the items, and the backups.
 
@@ -52,13 +52,13 @@ file is kept apart from it and from its backups.
 - **Rate limits:** passkey sign-in and registration requests are limited
   to 10 per minute per client IP. IPv6 clients share one limit per /64
   network. New items are limited to 120 per minute per user.
-- **At rest:** item contents and file names are encrypted with
+- **At rest:** item contents, file names and notes are encrypted with
   AES-256-GCM, under a key derived from the key file. Duplicates are found
   by an HMAC of the content under another derived key, so the database
   alone can't be checked against guesses of an item.
 - **Logs:** BeClip's request log records the method, the route pattern,
   the status, the duration and the client IP. It never records item
-  contents or search text.
+  contents, notes or search text.
 - **Sensitive items:** they are blurred until tapped. They are deleted 15
   minutes (`BECLIP_SENSITIVE_TTL`) after being marked, even when pinned.
 - **Backups:** they are off by default. `beclip admin backup` writes a

@@ -347,9 +347,10 @@ func TestLogsHoldNoContent(t *testing.T) {
 	c.do("GET", "/api/items?q="+marker, "", "")
 	c.do("GET", "/api/items/"+item.ID+"/raw", "", "")
 	c.do("PATCH", "/api/items/"+item.ID, "application/json", `{"pinned":true}`)
+	c.do("PATCH", "/api/items/"+item.ID, "application/json", `{"note":"`+marker+` note"}`)
 	logs := a.logs.String()
 	if strings.Contains(logs, marker) {
-		t.Fatalf("log contains item text or search query:\n%s", logs)
+		t.Fatalf("log contains item text, a note or a search query:\n%s", logs)
 	}
 	if strings.Contains(logs, c.cookies["__Host-beclip_session"].Value) {
 		t.Fatal("log contains the session token")
@@ -361,6 +362,7 @@ func TestLogsHoldNoContent(t *testing.T) {
 		`"route":"POST /api/items","status":201`,
 		`"route":"GET /api/items","status":200`,
 		`"route":"GET /api/items/{id}/raw","status":200`,
+		`"route":"PATCH /api/items/{id}","status":200`,
 		`"ip":"203.0.113.7"`,
 	} {
 		if !strings.Contains(logs, want) {

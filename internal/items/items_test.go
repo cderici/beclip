@@ -35,6 +35,7 @@ type tb interface {
 }
 
 type env struct {
+	path  string // the database file
 	db    *store.DB
 	clock *clock.Fake
 	hub   *events.Hub
@@ -66,7 +67,7 @@ func newEnvAt(t tb, path string, cfg items.Config) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{db: db, clock: clock.NewFake(t0), hub: events.New(), seal: s, cfg: cfg}
+	e := &env{path: path, db: db, clock: clock.NewFake(t0), hub: events.New(), seal: s, cfg: cfg}
 	// Users belong to auth; insert two directly through a second connection.
 	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	if err != nil {

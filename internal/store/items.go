@@ -19,7 +19,7 @@ func (d *DB) Items() ItemRepo { return ItemRepo{d} }
 // in item_files, which only FileContent reads: SQLite stores a large blob
 // as a chain of pages, and reading any column stored after it would walk
 // the whole chain.
-const itemCols = "id, user_id, kind, mime, size, content_mac, content, source, created_at, pinned, sensitive, expires_at, name"
+const itemCols = "id, user_id, kind, mime, size, content_mac, content, source, created_at, pinned, sensitive, expires_at, name, note"
 
 // live is the condition for items that have not expired at the time bound
 // to the named parameter :now.
@@ -32,7 +32,7 @@ func scanItem(s scanner) (items.Record, error) {
 	var created int64
 	var expires sql.NullInt64
 	err := s.Scan(&r.ID, &r.UserID, &r.Kind, &r.MIME, &r.Size, &r.MAC, &r.Sealed,
-		&r.Source, &created, &r.Pinned, &r.Sensitive, &expires, &r.Name)
+		&r.Source, &created, &r.Pinned, &r.Sensitive, &expires, &r.Name, &r.Note)
 	r.CreatedAt, r.ExpiresAt = fromMS(created), fromNullMS(expires)
 	return r, err
 }
@@ -157,9 +157,9 @@ func (t itemTx) FindByMAC(userID int64, mac []byte) (items.Record, bool, error) 
 
 func (t itemTx) Insert(r items.Record, file []byte) error {
 	_, err := t.tx.ExecContext(t.ctx,
-		"INSERT INTO items ("+itemCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO items ("+itemCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		r.ID, r.UserID, r.Kind, r.MIME, r.Size, r.MAC, r.Sealed, r.Source,
-		ms(r.CreatedAt), r.Pinned, r.Sensitive, nullMS(r.ExpiresAt), r.Name)
+		ms(r.CreatedAt), r.Pinned, r.Sensitive, nullMS(r.ExpiresAt), r.Name, r.Note)
 	if err != nil || file == nil {
 		return err
 	}
@@ -176,8 +176,8 @@ func (t itemTx) Rekey(oldID string, r items.Record, file []byte) error {
 		}
 	}
 	res, err := t.tx.ExecContext(t.ctx,
-		"UPDATE items SET id = ?, created_at = ?, content = ?, expires_at = ?, name = ?, mime = ? WHERE id = ? AND user_id = ?",
-		r.ID, ms(r.CreatedAt), r.Sealed, nullMS(r.ExpiresAt), r.Name, r.MIME, oldID, r.UserID)
+		"UPDATE items SET id = ?, created_at = ?, content = ?, expires_at = ?, name = ?, mime = ?, note = ? WHERE id = ? AND user_id = ?",
+		r.ID, ms(r.CreatedAt), r.Sealed, nullMS(r.ExpiresAt), r.Name, r.MIME, r.Note, oldID, r.UserID)
 	if err := oneRow(res, err); err != nil || file == nil {
 		return err
 	}
@@ -193,6 +193,12 @@ func (t itemTx) SetFlags(userID int64, id string, pinned, sensitive bool, expire
 	res, err := t.tx.ExecContext(t.ctx,
 		"UPDATE items SET pinned = ?, sensitive = ?, expires_at = ? WHERE user_id = ? AND id = ?",
 		pinned, sensitive, nullMS(expiresAt), userID, id)
+	return oneRow(res, err)
+}
+
+func (t itemTx) SetNote(userID int64, id string, note []byte) error {
+	res, err := t.tx.ExecContext(t.ctx,
+		"UPDATE items SET note = ? WHERE user_id = ? AND id = ?", note, userID, id)
 	return oneRow(res, err)
 }
 
