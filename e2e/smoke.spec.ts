@@ -1068,7 +1068,12 @@ test("search opens from the header and closes to the whole list", async () => {
   };
   await scrollDown();
   await button.click();
-  expect(await scrollY()).toBe(900);
+  // Opening the field stays at this part of the list. Chrome scrolls on by
+  // the field's height to keep the cards in place, unless new cards are
+  // still animated.
+  const opened = await scrollY();
+  expect(opened).toBeGreaterThanOrEqual(900);
+  expect(opened).toBeLessThan(1000);
   await field.fill("row");
   await expect(page.locator(".item")).toHaveCount(20);
   expect(await scrollY()).toBe(0);
