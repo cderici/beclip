@@ -10,7 +10,7 @@ staying an electrical insulator. BeClip aims to do the same with your
 clipboard: move it fast, keep it sealed.
 
 <p>
-  <img src="docs/screenshots/desktop.png" alt="BeClip in a desktop browser: a pinned command, an image, a blurred sensitive item and a PDF file" width="480">
+  <img src="docs/screenshots/desktop.png" alt="BeClip in a desktop browser: a pinned command, a link with a note, an image, a blurred sensitive item and a PDF file" width="480">
   <img src="docs/screenshots/phone.png" alt="BeClip on a phone, with a Share button on each card" width="284">
 </p>
 

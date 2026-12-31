@@ -1,4 +1,4 @@
-import { type BrowserContext, type Page, type Request, expect, test } from "@playwright/test";
+import { type BrowserContext, type Locator, type Page, type Request, expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -65,10 +65,24 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(item.locator(".text")).toHaveText("pasted from e2e\nsecond line");
 
   // Copy on the second tab puts the exact text on the clipboard.
-  await item.getByRole("button", { name: "Copy" }).click();
-  await expect(item.locator(".actions .primary")).toHaveText("Copied ✓");
+  // The button shows a check mark for a moment.
+  const copy = item.getByRole("button", { name: "Copy" });
+  const copyIcon = await copy.innerHTML();
+  await copy.click();
+  await expect(copy).toHaveClass(/done/);
+  expect(await copy.innerHTML()).not.toBe(copyIcon);
   await expect.poll(() => clipboardText(second)).toBe("pasted from e2e\nsecond line");
-  await expect(item.locator(".actions .primary")).toHaveText("Copy");
+  await expect(copy).not.toHaveClass(/done/);
+  expect(await copy.innerHTML()).toBe(copyIcon);
+  // A click counts also when the check mark goes away during it.
+  await copy.click();
+  await second.evaluate(() => navigator.clipboard.writeText("something else"));
+  await copy.hover();
+  await second.mouse.down();
+  await expect(copy).not.toHaveClass(/done/);
+  await second.mouse.up();
+  await expect.poll(() => clipboardText(second)).toBe("pasted from e2e\nsecond line");
+  await expect(copy).not.toHaveClass(/done/);
   // A short item has no "Show more".
   await expect(item.getByRole("button", { name: "Show more" })).toBeHidden();
 
@@ -405,7 +419,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(imageCard.locator("img")).toHaveAttribute("alt", "shot.png");
   await expect.poll(() => imageCard.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(3);
   await imageCard.getByRole("button", { name: "Copy" }).click();
-  await expect(imageCard.locator(".actions .primary")).toHaveText("Copied ✓");
+  await expect(imageCard.getByRole("button", { name: "Copy" })).toHaveClass(/done/);
   await expect.poll(() => other.evaluate(async () => (await navigator.clipboard.read())[0]?.types.join(","))).toBe("image/png");
 
   // A dropped file shows as a download under its own name.
@@ -467,7 +481,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   });
   const jpegCard = other.locator("#items .item:has(img[alt='photo.jpg'])");
   await jpegCard.getByRole("button", { name: "Copy" }).click();
-  await expect(jpegCard.locator(".actions .primary")).toHaveText("Copied ✓");
+  await expect(jpegCard.getByRole("button", { name: "Copy" })).toHaveClass(/done/);
   const copied = await other.evaluate(async () => {
     const [entry] = await navigator.clipboard.read();
     const bitmap = await createImageBitmap(await entry!.getType("image/png"));
@@ -1078,6 +1092,76 @@ test("search opens from the header and closes to the whole list", async () => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.reload();
   await expect(page.locator("#status")).toHaveText("Live");
+});
+
+test("cards are low: links on one line, copy in the corner, the other buttons below", async () => {
+  const page = device!;
+  expect(page, "the second test must sign in").toBeDefined();
+  const link = "https://example.com/" + "a-long-path/".repeat(30);
+  const prose = `The notes are at ${link} and ` + "more words follow ".repeat(6);
+  await page.evaluate(
+    async ([link, prose]) => {
+      await fetch("/api/items", { method: "DELETE" });
+      const form = new FormData();
+      form.append("file", new File(["1"], "a-really-long-file-name-for-the-quarterly-report-final-v2.txt", { type: "text/plain" }));
+      await fetch("/api/items", { method: "POST", body: form });
+      for (const body of [prose!, link!]) {
+        await fetch("/api/items", { method: "POST", headers: { "Content-Type": "text/plain" }, body });
+      }
+    },
+    [link, prose],
+  );
+  // With a share sheet every button shows.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "share", { value: async () => {} });
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+  });
+  await page.reload();
+  await expect(page.locator(".item")).toHaveCount(3);
+  await page.evaluate(() => document.fonts.ready);
+  const linkCard = page.locator(".item").nth(0);
+  const proseCard = page.locator(".item").nth(1);
+  const fileCard = page.locator(".item").nth(2);
+  const names = (row: Locator) =>
+    row.locator("button, a").evaluateAll((els) => els.map((el) => `${el.getAttribute("aria-label")}|${el.textContent}`));
+
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 740 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+    // The link is one line that scrolls sideways, so its card is low.
+    const a = linkCard.locator(".text a");
+    await expect(a).toHaveText(link);
+    expect((await linkCard.boundingBox())!.height).toBeLessThanOrEqual(110);
+    await expect(linkCard.getByRole("button", { name: "Show more" })).toBeHidden();
+    expect(await a.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await a.evaluate((el) => (el.scrollLeft = 0));
+    await a.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => a.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+    // Text around a link wraps, in the usual size; only the link is small.
+    const sizes = await proseCard.locator(".text").evaluate((el) => {
+      const size = (e: Element) => parseFloat(getComputedStyle(e).fontSize);
+      const line = parseFloat(getComputedStyle(el).lineHeight);
+      return { lines: Math.round(el.clientHeight / line), wide: el.scrollWidth > el.clientWidth, smaller: size(el.querySelector("a")!) < size(el) };
+    });
+    expect(sizes.wide).toBe(false);
+    expect(sizes.smaller).toBe(true);
+    expect(sizes.lines).toBeGreaterThanOrEqual(3);
+
+    // Copy, or Download for a file, is an icon in the top right corner.
+    for (const [card, name] of [[linkCard, "Copy"], [proseCard, "Copy"], [fileCard, "Download"]] as const) {
+      expect(await names(card.locator(".head"))).toEqual([`${name}|`]);
+      const corner = (await card.locator(".head").locator("button, a").boundingBox())!;
+      const whole = (await card.boundingBox())!;
+      expect(corner.y - whole.y).toBeLessThanOrEqual(10);
+      expect(whole.x + whole.width - (corner.x + corner.width)).toBeLessThanOrEqual(10);
+      expect(await names(card.locator(".actions"))).toEqual([
+        "Pin|", "Add note|", "Delete|", "Share|", "Sensitive: expires after a short time|",
+      ]);
+    }
+  }
 });
 
 /** Files for a paste or a drop, as [name, content]. */

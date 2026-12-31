@@ -140,25 +140,20 @@ button.primary {
   color: #ffd9c4;
 }
 button.primary:hover { border-color: var(--accent); box-shadow: 0 0 18px -5px var(--accent); }
-a.button {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 5.5rem; min-height: 36px; padding: 8px 12px;
-  font: 500 .88rem/1 var(--f-body); text-decoration: none;
-  color: #ffd9c4;
-  background: color-mix(in oklab, var(--accent) 16%, var(--surface-2));
-  border: 1px solid color-mix(in oklab, var(--accent) 70%, transparent);
-  border-radius: var(--r-sm);
-  transition: border-color var(--t-fast), box-shadow var(--t-med);
-}
-a.button:hover { border-color: var(--accent); box-shadow: 0 0 18px -5px var(--accent); }
-button.primary.done { background: color-mix(in oklab, var(--glow) 18%, var(--surface-2)); border-color: var(--glow); color: #d6f6ff; }
 
-button.icon { width: 40px; padding: 0; color: var(--muted); background: transparent; border-color: transparent; }
-button.icon:hover { color: var(--text); background: var(--surface-2); border-color: var(--line); box-shadow: none; }
+.icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; min-height: 40px; padding: 0;
+  color: var(--muted); background: transparent;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+}
+.icon:hover { color: var(--text); background: var(--surface-2); border-color: var(--line); box-shadow: none; }
 button.icon[aria-pressed="true"], #search-button[aria-expanded="true"], #search-button.on { color: var(--accent); }
 button.icon.danger:hover { color: var(--warn); }
-button.icon.labeled { width: auto; padding: 0 10px 0 8px; font-size: .82rem; }
-button svg { width: 20px; height: 20px; flex: none; }
+button.icon.done { color: var(--glow); }
+/* A click still counts when the icon is replaced while the mouse is down. */
+button svg, .icon svg { width: 20px; height: 20px; flex: none; pointer-events: none; }
+.icon .hands { stroke: var(--surface); }
 
 input, textarea {
   width: 100%;
@@ -258,7 +253,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0; padding: 0; list-style: none; }
 
 .item {
-  padding: 12px 12px 8px 14px;
+  padding: 6px 6px 4px 14px;
   animation: rise var(--t-med) var(--ease);
   transition: border-color var(--t-fast), box-shadow var(--t-med), translate var(--t-fast) var(--ease);
 }
@@ -279,12 +274,12 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   }
 }
 
-.item .head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.item .icon { min-height: 34px; }
+.item .head { display: flex; align-items: center; gap: 8px; }
 .item .meta {
   flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 24px;
   font: 400 .76rem/1 var(--f-mono); color: var(--faint);
 }
-.item .head button.labeled { min-height: 32px; margin: -6px -6px -6px 0; }
 .tag {
   padding: 4px 6px;
   font: 500 .66rem/1 var(--f-mono); letter-spacing: .12em; text-transform: uppercase;
@@ -295,7 +290,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .tag.size { color: var(--muted); border-color: var(--line); }
 
 .item .text {
-  margin: 0;
+  margin: 0 8px 0 0;
   font: 400 .92rem/1.5 var(--f-mono);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
@@ -304,23 +299,30 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .item .reveal:not(.shown) a { pointer-events: none; }
 .item .reveal { transition: filter var(--t-med); }
 
-.item .text a { color: var(--glow); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+/* A link stays on one line and scrolls sideways when the card is narrower. */
+.item .text a {
+  display: inline-block; max-width: 100%; vertical-align: bottom;
+  overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+  font-size: .78rem; white-space: nowrap;
+  color: var(--glow); text-decoration: underline; text-underline-offset: 2px;
+}
+.item .text a:focus-visible { outline-offset: -2px; } /* the text cuts off an outer ring */
 
-.item .media { display: flex; justify-content: center; border-radius: var(--r-sm); overflow: hidden; background: var(--bg); }
+.item .media { margin-right: 8px; display: flex; justify-content: center; border-radius: var(--r-sm); overflow: hidden; background: var(--bg); }
 .item .media img { display: block; max-width: 100%; max-height: 16rem; object-fit: contain; }
 
-.item .file { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.item .file { display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: 8px; }
 .item .file svg { width: 28px; height: 28px; flex: none; color: var(--muted); }
 .item .file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .item .file .type { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 .76rem/1 var(--f-mono); color: var(--faint); }
 
 /* The note under the top row, and its editor. */
 .item .item-note {
-  display: flex; align-items: flex-start; gap: 6px; margin: -2px 0 8px;
+  display: flex; align-items: flex-start; gap: 6px; margin: 0 8px 4px 0;
   font-size: .86rem; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere;
 }
 .item .item-note svg { width: 14px; height: 14px; flex: none; margin-top: .15em; color: var(--accent); }
-.item .note-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.item .note-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 8px 8px 0; }
 .item .note-edit input {
   flex: 1 1 12rem; min-width: 0; padding: 7px 10px; font-size: .9rem;
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
@@ -336,8 +338,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 }
 .more:hover { box-shadow: none; text-decoration: underline; }
 
-.item .actions { display: flex; align-items: center; gap: 2px; margin-top: 10px; }
-.item .actions .primary { min-width: 5.5rem; min-height: 36px; padding: 8px 12px; font-size: .88rem; }
+/* The first icon, not its button's edge, lines up with the text. */
+.item .actions { display: flex; align-items: center; gap: 2px; margin: 2px 0 0 -10px; }
 
 .empty { padding: 32px 16px; color: var(--muted); text-align: center; }
 

@@ -160,7 +160,11 @@ function errorText(e: unknown): string {
 // Constant icon markup; item data never goes through innerHTML.
 const icons = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/></svg>',
-  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
+  // A bomb with clock hands on it and a burning fuse.
+  bomb: '<svg viewBox="1 -0.2 23.5 23.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9.5" cy="15" r="7.2" fill="currentColor"/><path fill="currentColor" stroke-width="1" d="m12.4 7.2 1.8-1.8 5 5-1.8 1.8z"/><path stroke-width="1.5" d="M16.8 7.8c.2-2 .9-3 2.2-3.4"/><path fill="currentColor" stroke="none" d="m21.2 0 .7 2 2.1.4-1.7 1.3.3 2.2-1.7-1.2-2 .9.7-2.1-1.4-1.6 2.1-.1z"/><path class="hands" d="M9.5 11.2V15l2.3 1.6"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.8 12 15.3l4.5-4.5M5 20h14"/></svg>',
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
@@ -298,7 +302,7 @@ function renderItem(item: Item): HTMLLIElement {
   if (item.pinned) li.classList.add("pinned");
   if (item.sensitive) li.classList.add("sensitive");
 
-  // Top row: when, tags, and the Sensitive toggle on the right.
+  // Top row: when, tags, and Copy (Download for files) in the corner.
   const head = document.createElement("div");
   head.className = "head";
   const meta = document.createElement("span");
@@ -315,10 +319,7 @@ function renderItem(item: Item): HTMLLIElement {
     meta.append(exp);
   }
   if (item.kind !== "text" || item.text === undefined) meta.append(tag("size", formatSize(item.size)));
-  const sensitive = button("icon labeled", "Sensitive: expires after a short time", icons.clock + "<span>Sensitive</span>", () => {
-    api.patchItem(item.id, { sensitive: !item.sensitive }).catch((e) => toast(errorText(e)));
-  }, item.sensitive);
-  head.append(meta, sensitive);
+  head.append(meta, item.kind === "file" ? downloadLink(item) : copyButton(item));
 
   // Body: the text with its links, the image, or the file's name and type.
   let body: HTMLElement;
@@ -367,11 +368,9 @@ function renderItem(item: Item): HTMLLIElement {
   }
   if (item.sensitive) hideUntilRevealed(body);
 
-  // Bottom row: Pin, Note and Delete on the left, Copy (Download for files) on the right.
+  // Bottom row: Pin, Note, Delete, Share and Sensitive.
   const actions = document.createElement("div");
   actions.className = "actions";
-  const spacer = document.createElement("span");
-  spacer.className = "spacer";
   actions.append(
     button("icon", item.pinned ? "Unpin" : "Pin", icons.pin, () => {
       api.patchItem(item.id, { pinned: !item.pinned }).catch((e) => toast(errorText(e)));
@@ -381,8 +380,9 @@ function renderItem(item: Item): HTMLLIElement {
       api.deleteItem(item.id).catch((e) => toast(errorText(e)));
     }),
     ...shareButton(item),
-    spacer,
-    item.kind === "file" ? downloadLink(item) : copyButton(item),
+    button("icon", "Sensitive: expires after a short time", icons.bomb, () => {
+      api.patchItem(item.id, { sensitive: !item.sensitive }).catch((e) => toast(errorText(e)));
+    }, item.sensitive),
   );
 
   li.append(head);
@@ -655,23 +655,19 @@ function hideUntilRevealed(body: HTMLElement): void {
   });
 }
 
+/** The Copy button; it shows a check mark for a moment after a copy. */
 function copyButton(item: Item): HTMLButtonElement {
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.className = "primary";
-  copy.textContent = "Copy";
-  copy.title = "Copy to this device's clipboard";
   let copiedTimer = 0;
-  copy.addEventListener("click", () => {
+  const copy = button("icon", "Copy", icons.copy, () => {
     // copyItem starts the clipboard write inside the click, as iOS requires.
     copyItem(item, browserClipboardEnv()).then(
       () => {
         announce("Copied");
-        copy.textContent = "Copied ✓";
+        copy.innerHTML = icons.check;
         copy.classList.add("done");
         clearTimeout(copiedTimer);
         copiedTimer = window.setTimeout(() => {
-          copy.textContent = "Copy";
+          copy.innerHTML = icons.copy;
           copy.classList.remove("done");
         }, 1400);
       },
@@ -683,10 +679,12 @@ function copyButton(item: Item): HTMLButtonElement {
 
 function downloadLink(item: Item): HTMLAnchorElement {
   const a = document.createElement("a");
-  a.className = "button primary";
+  a.className = "icon";
   a.href = rawURL(item.id);
   a.download = item.name ?? "";
-  a.textContent = "Download";
+  a.setAttribute("aria-label", "Download");
+  a.title = "Download";
+  a.innerHTML = icons.download;
   return a;
 }
 
