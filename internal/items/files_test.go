@@ -19,7 +19,7 @@ var (
 )
 
 func (e *env) createFile(t tb, name, mt string, content []byte) items.View {
-	v, _, err := e.svc.CreateFile(context.Background(), e.user, "web", items.File{Name: name, MIME: mt, Content: content})
+	v, _, err := e.svc.CreateFile(context.Background(), e.user, "web", items.File{Name: name, MIME: mt, Content: content}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,14 +85,14 @@ func TestFileNamesAreCleaned(t *testing.T) {
 func TestCreateFileLimits(t *testing.T) {
 	e := newEnv(t, defaultConfig())
 	ctx := context.Background()
-	if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "a", Content: nil}); !errors.Is(err, items.ErrEmpty) {
+	if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "a", Content: nil}, ""); !errors.Is(err, items.ErrEmpty) {
 		t.Fatalf("empty: %v", err)
 	}
 	max := make([]byte, e.svc.MaxFileBytes())
-	if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "max", Content: max}); err != nil {
+	if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "max", Content: max}, ""); err != nil {
 		t.Fatalf("exactly the limit: %v", err)
 	}
-	if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "big", Content: append(max, 1)}); !errors.Is(err, items.ErrTooLarge) {
+	if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "big", Content: append(max, 1)}, ""); !errors.Is(err, items.ErrTooLarge) {
 		t.Fatalf("one byte over: %v", err)
 	}
 }
@@ -108,7 +108,7 @@ func TestFileBumpTakesNewNameAndType(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.clock.Advance(time.Second)
-	v, bumped, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "data.bin", MIME: "application/octet-stream", Content: []byte("1,2,3\n")})
+	v, bumped, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "data.bin", MIME: "application/octet-stream", Content: []byte("1,2,3\n")}, "")
 	if err != nil || !bumped || v.ID == first.ID || v.Name != "data.bin" || v.MIME != "application/octet-stream" || !v.Pinned {
 		t.Fatalf("bump: %+v bumped=%v err=%v", v, bumped, err)
 	}

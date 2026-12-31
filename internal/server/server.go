@@ -36,9 +36,9 @@ type Auth interface {
 type Items interface {
 	List(ctx context.Context, userID int64, after *items.Cursor, limit int) ([]items.View, *items.Cursor, error)
 	Search(ctx context.Context, userID int64, q string, after *items.Cursor, limit int) ([]items.View, *items.Cursor, error)
-	Create(ctx context.Context, userID int64, source string, content []byte) (items.View, bool, error)
+	Create(ctx context.Context, userID int64, source string, content []byte, note string) (items.View, bool, error)
 	Raw(ctx context.Context, userID int64, id string) (items.View, []byte, error)
-	CreateFile(ctx context.Context, userID int64, source string, f items.File) (items.View, bool, error)
+	CreateFile(ctx context.Context, userID int64, source string, f items.File, note string) (items.View, bool, error)
 	MaxFileBytes() int64
 	Update(ctx context.Context, userID int64, id string, p items.Patch) (items.View, error)
 	Delete(ctx context.Context, userID int64, id string) error

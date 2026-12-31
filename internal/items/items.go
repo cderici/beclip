@@ -34,7 +34,7 @@ const (
 	PreviewMax = 1 << 10
 )
 
-// MaxNoteRunes is the longest note Update accepts, in characters after
+// MaxNoteRunes is the longest note of an item, in characters after
 // normalization (see normalizeNote).
 const MaxNoteRunes = 1000
 
@@ -235,9 +235,11 @@ func (s *Service) mac(kind string, content []byte) []byte {
 // MaxTextBytes is the largest text item Create accepts.
 func (s *Service) MaxTextBytes() int64 { return s.cfg.MaxTextBytes }
 
-// Create adds a text item. If the same content exists for the user, that
-// item moves to the top with a new ID instead, and bumped is true.
-func (s *Service) Create(ctx context.Context, userID int64, source string, content []byte) (v View, bumped bool, err error) {
+// Create adds a text item with a note ("" for none). If the same content
+// exists for the user, that item moves to the top with a new ID instead,
+// and bumped is true; it keeps its note when the new one is blank. An
+// invalid note adds nothing.
+func (s *Service) Create(ctx context.Context, userID int64, source string, content []byte, note string) (v View, bumped bool, err error) {
 	switch {
 	case len(content) == 0:
 		return View{}, false, ErrEmpty
@@ -246,7 +248,7 @@ func (s *Service) Create(ctx context.Context, userID int64, source string, conte
 	case !utf8.Valid(content):
 		return View{}, false, ErrInvalidUTF8
 	}
-	return s.add(ctx, userID, source, KindText, TextMIME, "", content)
+	return s.add(ctx, userID, source, KindText, TextMIME, "", content, note)
 }
 
 // File is an uploaded image or file.
@@ -262,8 +264,8 @@ func (s *Service) MaxFileBytes() int64 { return s.cfg.MaxFileBytes }
 // CreateFile adds an image or a file. It is an image when the declared
 // type is one the page shows inline and the bytes confirm it; otherwise a
 // file. The same bytes again bump the existing item, which takes the new
-// name and type.
-func (s *Service) CreateFile(ctx context.Context, userID int64, source string, f File) (v View, bumped bool, err error) {
+// name and type. The note works as in Create.
+func (s *Service) CreateFile(ctx context.Context, userID int64, source string, f File, note string) (v View, bumped bool, err error) {
 	switch {
 	case len(f.Content) == 0:
 		return View{}, false, ErrEmpty
@@ -271,7 +273,7 @@ func (s *Service) CreateFile(ctx context.Context, userID int64, source string, f
 		return View{}, false, ErrTooLarge
 	}
 	kind, mt := classify(f.MIME, f.Content)
-	return s.add(ctx, userID, source, kind, mt, cleanName(f.Name), f.Content)
+	return s.add(ctx, userID, source, kind, mt, cleanName(f.Name), f.Content, note)
 }
 
 // classify returns the kind and the bare media type of an upload.
@@ -323,8 +325,13 @@ func cleanName(name string) string {
 
 // add stores content as a new item, or bumps the user's item with the same
 // content: it gets a new ID and time, the new name and type, and a fresh
-// seal; it keeps its flags and its note. name is empty for text.
-func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType, name string, content []byte) (v View, bumped bool, err error) {
+// seal; it keeps its flags, and takes the new note or, when that is blank,
+// keeps its own. name is empty for text.
+func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType, name string, content []byte, newNote string) (v View, bumped bool, err error) {
+	newNote, err = normalizeNote(newNote)
+	if err != nil {
+		return View{}, false, err
+	}
 	mac := s.mac(kind, content)
 
 	s.mu.Lock()
@@ -339,21 +346,17 @@ func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType
 		id, created := s.ids.next(now)
 		var mine []Event
 		var rec Record
-		var note string
+		note := newNote
 		if found {
 			rec = old
 			rec.ID, rec.CreatedAt, rec.MIME = id, created, mediaType
 			if rec.Sensitive {
 				rec.ExpiresAt = now.Add(s.cfg.SensitiveTTL)
 			}
-			// The note is sealed under the item's ID, which changes.
-			if old.Note != nil {
-				plain, err := s.seal.Open(old.Note, noteAAD(old.ID, userID))
-				if err != nil {
+			if note == "" {
+				if note, err = s.openNote(old); err != nil {
 					return err
 				}
-				note = string(plain)
-				rec.Note = s.seal.Seal(plain, noteAAD(rec.ID, userID))
 			}
 		} else {
 			rec = Record{
@@ -361,6 +364,8 @@ func (s *Service) add(ctx context.Context, userID int64, source, kind, mediaType
 				Size: int64(len(content)), MAC: mac, Source: source, CreatedAt: created,
 			}
 		}
+		// A note is sealed under the item's ID, which a bump changes.
+		rec.Note = s.sealNote(note, rec.ID, userID)
 		var file []byte
 		if kind == KindText {
 			rec.Sealed = s.seal.Seal(content, aad(rec.ID, userID))
@@ -469,10 +474,7 @@ func (s *Service) Update(ctx context.Context, userID int64, id string, p Patch) 
 			return err
 		}
 		if newNote != nil && *newNote != note {
-			note, rec.Note = *newNote, nil
-			if note != "" {
-				rec.Note = s.seal.Seal([]byte(note), noteAAD(rec.ID, userID))
-			}
+			note, rec.Note = *newNote, s.sealNote(*newNote, rec.ID, userID)
 			if err := tx.SetNote(userID, id, rec.Note); err != nil {
 				return err
 			}
@@ -699,6 +701,14 @@ func (s *Service) openNote(r Record) (string, error) {
 	}
 	b, err := s.seal.Open(r.Note, noteAAD(r.ID, r.UserID))
 	return string(b), err
+}
+
+// sealNote seals the note of the item id; no note is nil.
+func (s *Service) sealNote(note, id string, userID int64) []byte {
+	if note == "" {
+		return nil
+	}
+	return s.seal.Seal([]byte(note), noteAAD(id, userID))
 }
 
 func (s *Service) view(r Record) (View, error) {

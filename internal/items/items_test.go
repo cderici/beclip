@@ -93,7 +93,7 @@ func (e *env) restart(t tb) {
 }
 
 func (e *env) create(t tb, user int64, text string) items.View {
-	v, _, err := e.svc.Create(context.Background(), user, "web", []byte(text))
+	v, _, err := e.svc.Create(context.Background(), user, "web", []byte(text), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestCreateValidation(t *testing.T) {
 		"\xff\xfe":  items.ErrInvalidUTF8,
 	}
 	for in, want := range cases {
-		if _, _, err := e.svc.Create(context.Background(), e.user, "web", []byte(in)); !errors.Is(err, want) {
+		if _, _, err := e.svc.Create(context.Background(), e.user, "web", []byte(in), ""); !errors.Is(err, want) {
 			t.Errorf("%q: %v, want %v", in, err, want)
 		}
 	}
@@ -210,7 +210,7 @@ func TestDedupBump(t *testing.T) {
 	}
 	sub := e.hub.Subscribe(e.user, "s", 64)
 	e.clock.Advance(time.Second)
-	v, bumped, err := e.svc.Create(context.Background(), e.user, "web", []byte("same"))
+	v, bumped, err := e.svc.Create(context.Background(), e.user, "web", []byte("same"), "")
 	if err != nil || !bumped {
 		t.Fatalf("bumped=%v err=%v", bumped, err)
 	}
@@ -232,7 +232,7 @@ func TestDedupBump(t *testing.T) {
 		t.Fatalf("events %+v", evs)
 	}
 	// Different users may store the same content independently.
-	if _, bumped, _ := e.svc.Create(context.Background(), e.other, "web", []byte("same")); bumped {
+	if _, bumped, _ := e.svc.Create(context.Background(), e.other, "web", []byte("same"), ""); bumped {
 		t.Fatal("another user's identical content counted as a bump")
 	}
 }
@@ -265,7 +265,7 @@ func TestConcurrentCreatesPublishInCommitOrder(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := e.svc.Create(context.Background(), e.user, "web", []byte{byte('A' + i%26), byte('a' + i/26)}); err != nil {
+			if _, _, err := e.svc.Create(context.Background(), e.user, "web", []byte{byte('A' + i%26), byte('a' + i/26)}, ""); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -429,7 +429,7 @@ func TestReAddingExpiredSensitiveContentBumpsIt(t *testing.T) {
 	yes := true
 	mustUpdate(t, e, v.ID, items.Patch{Sensitive: &yes})
 	e.clock.Advance(20 * time.Minute)
-	got, bumped, err := e.svc.Create(context.Background(), e.user, "web", []byte("token"))
+	got, bumped, err := e.svc.Create(context.Background(), e.user, "web", []byte("token"), "")
 	if err != nil {
 		t.Fatalf("re-add: %v", err)
 	}

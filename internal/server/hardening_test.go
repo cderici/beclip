@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -348,8 +349,14 @@ func TestLogsHoldNoContent(t *testing.T) {
 	c.do("GET", "/api/items/"+item.ID+"/raw", "", "")
 	c.do("PATCH", "/api/items/"+item.ID, "application/json", `{"pinned":true}`)
 	c.do("PATCH", "/api/items/"+item.ID, "application/json", `{"note":"`+marker+` note"}`)
+	header := base64.StdEncoding.EncodeToString([]byte(marker + " header note"))
+	req := c.request("POST", "/api/items", "text/plain; charset=utf-8", "with a note")
+	req.Header.Set("X-Note", header)
+	if got := decode[itemJSON](t, c.send(req).body); got.Note != marker+" header note" {
+		t.Fatalf("created %+v", got)
+	}
 	logs := a.logs.String()
-	if strings.Contains(logs, marker) {
+	if strings.Contains(logs, marker) || strings.Contains(logs, header) {
 		t.Fatalf("log contains item text, a note or a search query:\n%s", logs)
 	}
 	if strings.Contains(logs, c.cookies["__Host-beclip_session"].Value) {

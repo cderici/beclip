@@ -47,16 +47,16 @@ func (m *model) index(key string) int {
 	return slices.IndexFunc(m.list, func(it mItem) bool { return it.key == key })
 }
 
-func (m *model) create(text string, now time.Time) {
-	m.add(mItem{key: text, text: text}, now)
+func (m *model) create(text, note string, now time.Time) {
+	m.add(mItem{key: text, text: text, note: note}, now)
 }
 
-func (m *model) createFile(content, name string, now time.Time) {
-	m.add(mItem{key: "\x00" + content, name: name}, now)
+func (m *model) createFile(content, name, note string, now time.Time) {
+	m.add(mItem{key: "\x00" + content, name: name, note: note}, now)
 }
 
 // add puts it on top; an item with the same key moves up instead, taking
-// the new name.
+// the new name, and the new note unless that is empty.
 func (m *model) add(it mItem, now time.Time) {
 	created := now
 	if created.Before(m.lastCreated) {
@@ -65,9 +65,12 @@ func (m *model) add(it mItem, now time.Time) {
 	m.lastCreated = created
 	it.created = created
 	if i := m.index(it.key); i >= 0 {
-		name := it.name
+		name, note := it.name, it.note
 		it = m.list[i]
 		it.name = name
+		if note != "" {
+			it.note = note
+		}
 		it.created = created
 		if it.sensitive {
 			it.expires = now.Add(m.cfg.SensitiveTTL)
@@ -192,17 +195,19 @@ func TestServiceMatchesModel(t *testing.T) {
 			switch op := rapid.IntRange(0, 10).Draw(rt, "op"); op {
 			case 0, 1: // create
 				text := rapid.SampledFrom(texts).Draw(rt, "text")
-				if _, _, err := e.svc.Create(ctx, e.user, "web", []byte(text)); err != nil {
+				n := rapid.SampledFrom(noteCases).Draw(rt, "note")
+				if _, _, err := e.svc.Create(ctx, e.user, "web", []byte(text), n.sent); err != nil {
 					rt.Fatal(err)
 				}
-				m.create(text, now)
+				m.create(text, n.stored, now)
 			case 9: // create a file: same bytes as another file bump it
 				content := rapid.SampledFrom([]string{"a", "b"}).Draw(rt, "content")
 				name := rapid.SampledFrom([]string{"x.txt", "y.txt", "A.txt"}).Draw(rt, "name")
-				if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: name, MIME: "text/plain", Content: []byte(content)}); err != nil {
+				n := rapid.SampledFrom(noteCases).Draw(rt, "note")
+				if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: name, MIME: "text/plain", Content: []byte(content)}, n.sent); err != nil {
 					rt.Fatal(err)
 				}
-				m.createFile(content, name, now)
+				m.createFile(content, name, n.stored, now)
 			case 2: // toggle pin
 				if i, ok := pickLive(rt); ok {
 					p := !m.list[i].pinned

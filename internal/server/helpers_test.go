@@ -166,8 +166,14 @@ type response struct {
 
 func (c *client) do(method, path, contentType, body string) response {
 	c.app.t.Helper()
+	return c.send(c.request(method, path, contentType, body))
+}
+
+// send serves a request made with c.request and keeps the cookies it sets.
+func (c *client) send(req *http.Request) response {
+	c.app.t.Helper()
 	rec := httptest.NewRecorder()
-	c.app.handler.ServeHTTP(rec, c.request(method, path, contentType, body))
+	c.app.handler.ServeHTTP(rec, req)
 	res := rec.Result()
 	b, _ := io.ReadAll(res.Body)
 	for _, ck := range res.Cookies() {

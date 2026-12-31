@@ -145,11 +145,11 @@ func TestNoteSurvivesBump(t *testing.T) {
 	sub := e.hub.Subscribe(e.user, "s", 64)
 	e.clock.Advance(time.Second)
 
-	v, bumped, err := e.svc.Create(ctx, e.user, "web", []byte("same"))
+	v, bumped, err := e.svc.Create(ctx, e.user, "web", []byte("same"), "")
 	if err != nil || !bumped || v.Note != "for the build" {
 		t.Fatalf("text bump: %+v %v %v", v, bumped, err)
 	}
-	f, bumped, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "y.txt", MIME: "text/plain", Content: []byte("bytes")})
+	f, bumped, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "y.txt", MIME: "text/plain", Content: []byte("bytes")}, "")
 	if err != nil || !bumped || f.Note != "the old report" || f.Name != "y.txt" {
 		t.Fatalf("file bump: %+v %v %v", f, bumped, err)
 	}
@@ -167,6 +167,89 @@ func TestNoteSurvivesBump(t *testing.T) {
 	}
 	if rv, _, err := e.svc.Raw(ctx, e.user, v.ID); err != nil || rv.Note != "for the build" {
 		t.Fatalf("raw view after bump %+v %v", rv, err)
+	}
+}
+
+// TestCreateWithNote checks that a new text or file item carries its note,
+// normalized, from its first event on.
+func TestCreateWithNote(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, defaultConfig())
+	sub := e.hub.Subscribe(e.user, "s", 64)
+	v, bumped, err := e.svc.Create(ctx, e.user, "web", []byte("https://example.com/x"), " for the\nMarch invoice ")
+	if err != nil || bumped || v.Note != "for the March invoice" || v.Text != "https://example.com/x" {
+		t.Fatalf("text: %+v %v %v", v, bumped, err)
+	}
+	f, bumped, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "x.txt", MIME: "text/plain", Content: []byte("bytes")}, "the old report")
+	if err != nil || bumped || f.Note != "the old report" || f.Name != "x.txt" {
+		t.Fatalf("file: %+v %v %v", f, bumped, err)
+	}
+	var evs []string
+	for _, ev := range received(sub) {
+		evs = append(evs, ev.Type+" "+ev.Item.Note)
+	}
+	if got := strings.Join(evs, "|"); got != "item.created for the March invoice|item.created the old report" {
+		t.Fatalf("events %q", got)
+	}
+	if got := notes(e.all(t, e.user, 50)); got != "the old report,for the March invoice" {
+		t.Fatalf("list notes %q", got)
+	}
+}
+
+// TestBumpWithNote checks that adding the same content again with a note
+// replaces the old note, and that a blank note keeps it.
+func TestBumpWithNote(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, defaultConfig())
+	add := func(note string) items.View {
+		t.Helper()
+		v, _, err := e.svc.Create(ctx, e.user, "web", []byte("same"), note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := notes(e.all(t, e.user, 50)); got != v.Note {
+			t.Fatalf("listed note %q, returned %q", got, v.Note)
+		}
+		return v
+	}
+	for _, c := range []struct{ sent, want string }{
+		{"", ""}, {"first", "first"}, {" \t\n", "first"}, {"second", "second"}, {"", "second"},
+	} {
+		if v := add(c.sent); v.Note != c.want {
+			t.Fatalf("added with %q: note %q, want %q", c.sent, v.Note, c.want)
+		}
+	}
+}
+
+// TestCreateWithBadNote checks that an add with a refused note adds
+// nothing, bumps nothing and announces nothing.
+func TestCreateWithBadNote(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, defaultConfig())
+	old := e.create(t, e.user, "old")
+	sub := e.hub.Subscribe(e.user, "s", 64)
+	for note, want := range map[string]error{
+		strings.Repeat("ş", items.MaxNoteRunes+1): items.ErrNoteTooLong,
+		"\xff": items.ErrInvalidUTF8,
+	} {
+		for _, text := range []string{"old", "new"} {
+			if _, _, err := e.svc.Create(ctx, e.user, "web", []byte(text), note); !errors.Is(err, want) {
+				t.Fatalf("text %q: %v, want %v", text, err, want)
+			}
+		}
+		if _, _, err := e.svc.CreateFile(ctx, e.user, "web", items.File{Name: "a", Content: []byte("x")}, note); !errors.Is(err, want) {
+			t.Fatalf("file: %v, want %v", err, want)
+		}
+	}
+	if all := e.all(t, e.user, 50); len(all) != 1 || all[0].ID != old.ID {
+		t.Fatalf("list %+v", all)
+	}
+	if evs := received(sub); len(evs) != 0 {
+		t.Fatalf("events %+v", evs)
+	}
+	full := strings.Repeat("ş", items.MaxNoteRunes)
+	if v, _, err := e.svc.Create(ctx, e.user, "web", []byte("new"), full); err != nil || v.Note != full {
+		t.Fatalf("1000 characters: %d bytes, %v", len(v.Note), err)
 	}
 }
 

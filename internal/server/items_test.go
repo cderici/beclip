@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -249,6 +250,56 @@ func TestNotesOverHTTP(t *testing.T) {
 	}
 	if res := patch(`{"note":5}`); res.code != 400 {
 		t.Fatalf("a number as note: %d", res.code)
+	}
+}
+
+// TestCreateWithNoteOverHTTP checks that the X-Note header puts a note on
+// a new text and on a new file, and that a header the server can't use is
+// refused and nothing is added.
+func TestCreateWithNoteOverHTTP(t *testing.T) {
+	a := newApp(t)
+	c := a.loggedIn()
+	fileType, fileBody := multipartBody(t, part{"file", "a.txt", "text/plain", "bytes"})
+	text := func(header string) response {
+		req := c.request("POST", "/api/items", "text/plain; charset=utf-8", "https://example.com/x")
+		req.Header.Set("X-Note", header)
+		return c.send(req)
+	}
+	file := func(header string) response {
+		req := c.request("POST", "/api/items", fileType, fileBody)
+		req.Header.Set("X-Note", header)
+		return c.send(req)
+	}
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	const badHeader = "the X-Note header is not base64 of UTF-8 text"
+	for _, tc := range []struct{ name, header, msg string }{
+		{"not base64", "for March", badHeader},
+		{"no padding", "YQ", badHeader},
+		{"not UTF-8", b64("\xff"), badHeader},
+		{"too long", b64(strings.Repeat("é", 1001)), "the note is too long (at most 1000 characters)"},
+	} {
+		for kind, post := range map[string]func(string) response{"text": text, "file": file} {
+			if res := post(tc.header); res.code != 400 || decode[map[string]string](t, res.body)["error"] != tc.msg {
+				t.Errorf("%s, %s: %d %s", kind, tc.name, res.code, res.body)
+			}
+		}
+	}
+	if l := decode[listResp](t, c.do("GET", "/api/items", "", "").body); len(l.Items) != 0 {
+		t.Fatalf("a refused note added %+v", l.Items)
+	}
+
+	res := text("ZsO8ciBNw6Ryeg==")
+	if got := decode[itemJSON](t, res.body); res.code != 201 || got.Note != "für März" || *got.Text != "https://example.com/x" {
+		t.Fatalf("text: %d %s", res.code, res.body)
+	}
+	res = file(b64(" two\nlines "))
+	if got := decode[itemJSON](t, res.body); res.code != 201 || got.Note != "two lines" || got.Name != "a.txt" {
+		t.Fatalf("file: %d %s", res.code, res.body)
+	}
+	l := decode[listResp](t, c.do("GET", "/api/items", "", "").body)
+	if len(l.Items) != 2 || l.Items[0].Note != "two lines" || l.Items[1].Note != "für März" {
+		t.Fatalf("list %+v", l.Items)
 	}
 }
 

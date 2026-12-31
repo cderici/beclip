@@ -56,7 +56,7 @@ beclip admin backup [--recipient age1...] <file>   # consistent snapshot (VACUUM
 | `audit_log` | ts, user_id, event, ip |
 
 - **Encryption at rest:** each item is encrypted with AES-256-GCM using a key read from `BECLIP_KEY_FILE`, which lives outside the data directory. This protects against a leaked disk or backup. It does not protect against root on the host.
-- **Dedup:** re-adding content whose `content_mac` (an HMAC-SHA256 with a key derived from the key file, so a leaked database can't be checked against guesses of the content) already exists bumps the existing item to the top. It keeps its pin, its sensitive mark and its note.
+- **Dedup:** re-adding content whose `content_mac` (an HMAC-SHA256 with a key derived from the key file, so a leaked database can't be checked against guesses of the content) already exists bumps the existing item to the top. It keeps its pin and its sensitive mark, and its note unless it is added with a new one.
 - **Retention:** keep the last N items (default 500) or 30 days, whichever comes first. Pinned items are exempt. Sensitive items expire after 15 minutes by default, even when pinned.
 - **Limits:** 1 MB per text item, 20 MB per image or file. Both are configurable.
 - **Images and files:** an image is png, jpeg, gif or webp, confirmed by its first bytes; anything else is a file. Their bytes live in `item_files`, apart from `items`, so listing and search never read them; only the raw download does.
@@ -65,7 +65,7 @@ beclip admin backup [--recipient age1...] <file>   # consistent snapshot (VACUUM
 
 ```
 GET    /api/items?before=<cursor>&limit=50&q=<text>   pinned first, then newest first; cursor pagination, optional search of texts, file names and notes
-POST   /api/items                        text/plain body, or multipart/form-data with one part "file"
+POST   /api/items                        text/plain body, or multipart/form-data with one part "file"; an optional X-Note header holds a note, as base64 of its UTF-8 text
 GET    /api/items/{id}/raw               text and images inline, files as attachments under their name
 PATCH  /api/items/{id}                   {pinned, sensitive, note}; an empty note removes it
 DELETE /api/items/{id}

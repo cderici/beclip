@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"io"
 	"mime"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cderici/beclip/internal/items"
 )
@@ -141,10 +143,19 @@ func (s *srv) listItems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// createItem adds a text from a text/plain body, or a file from a
+// multipart/form-data body. The X-Note header may hold a note for it, in
+// base64, because a header can't carry every character.
 func (s *srv) createItem(w http.ResponseWriter, r *http.Request) {
+	rawNote, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Note"))
+	if err != nil || !utf8.Valid(rawNote) {
+		writeError(w, http.StatusBadRequest, "the X-Note header is not base64 of UTF-8 text")
+		return
+	}
+	note := string(rawNote)
 	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && mt == "multipart/form-data" {
-		s.createFile(w, r)
+		s.createFile(w, r, note)
 		return
 	}
 	if err != nil || mt != "text/plain" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
@@ -161,7 +172,7 @@ func (s *srv) createItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "could not read the request body")
 		return
 	}
-	v, bumped, err := s.Items.Create(r.Context(), sessionFrom(r.Context()).UserID, "web", body)
+	v, bumped, err := s.Items.Create(r.Context(), sessionFrom(r.Context()).UserID, "web", body, note)
 	if err != nil {
 		s.itemError(w, err)
 		return
@@ -176,7 +187,7 @@ func (s *srv) createItem(w http.ResponseWriter, r *http.Request) {
 // createFile reads one file from a multipart/form-data body, in memory:
 // the container's root filesystem is read-only, so nothing may spill to a
 // temporary file.
-func (s *srv) createFile(w http.ResponseWriter, r *http.Request) {
+func (s *srv) createFile(w http.ResponseWriter, r *http.Request, note string) {
 	limit := s.Items.MaxFileBytes()
 	rc := http.NewResponseController(w)
 	deadline := transferDeadline(limit)
@@ -230,7 +241,7 @@ func (s *srv) createFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := items.File{Name: formFileName.Replace(part.FileName()), MIME: part.Header.Get("Content-Type"), Content: buf.Bytes()}
-	v, bumped, err := s.Items.CreateFile(r.Context(), sessionFrom(r.Context()).UserID, "web", f)
+	v, bumped, err := s.Items.CreateFile(r.Context(), sessionFrom(r.Context()).UserID, "web", f, note)
 	if err != nil {
 		s.itemError(w, err)
 		return
