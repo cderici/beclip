@@ -41,7 +41,13 @@ export class Controller {
   readonly state = new ListState();
   /** "connecting" until the first open, "reconnecting" while it is down. */
   status: StreamStatus = "connecting";
+  /** The search asked for last ("" is the whole list). */
   private query = "";
+  /**
+   * The search the loaded list answers. It can differ from query while a
+   * reload runs and after a reload failed.
+   */
+  private shown = "";
   /** Increases with every reload; results of older ones are dropped. */
   private generation = 0;
   private loadingMore = false;
@@ -128,10 +134,11 @@ export class Controller {
   async reload(): Promise<void> {
     const gen = ++this.generation;
     this.state.beginReset();
-    this.state.searching = this.query !== "";
     try {
       const page = await this.deps.listItems(null, this.query);
       if (gen !== this.generation) return;
+      this.shown = this.query;
+      this.state.searching = this.shown !== "";
       this.state.finishReset(page.items, page.next);
     } catch (e) {
       if (gen !== this.generation) return;
@@ -155,7 +162,7 @@ export class Controller {
     const gen = this.generation;
     this.state.beginPage();
     try {
-      const page = await this.deps.listItems(this.state.next, this.query);
+      const page = await this.deps.listItems(this.state.next, this.shown);
       if (gen !== this.generation) return "busy";
       this.state.finishPage(page.items, page.next);
       this.deps.changed();

@@ -59,6 +59,53 @@ test("overlapping reloads: only the latest result applies", async () => {
   assert.equal(c.state.searching, false);
 });
 
+test("after a failed search the list goes on as the whole list", async () => {
+  const f = new Fake();
+  const c = new Controller(f);
+  c.start();
+  const live = f.streams[0]!.handlers;
+  live.onOpen();
+  f.requests[0]!.resolve({ items: [item("B")], next: "u.B" });
+  await tick();
+  void c.setQuery("x");
+  live.onEvent({ type: "item.created", item: item("C") });
+  f.requests[1]!.reject(new Error("boom"));
+  await tick();
+  live.onEvent({ type: "item.created", item: item("D") });
+  assert.equal(ids(c), "D,C,B");
+  const more = c.loadMore();
+  assert.deepEqual([f.requests[2]!.before, f.requests[2]!.q], ["u.B", ""]);
+  f.requests[2]!.resolve({ items: [item("A")], next: null });
+  await more;
+  assert.equal(ids(c), "D,C,B,A");
+});
+
+test("after a failed return to the whole list the results stay results", async () => {
+  const f = new Fake();
+  const c = new Controller(f);
+  c.start();
+  const live = f.streams[0]!.handlers;
+  live.onOpen();
+  f.requests[0]!.resolve({ items: [item("B")], next: null });
+  await tick();
+  void c.setQuery("x");
+  live.onEvent({ type: "item.created", item: item("Z") });
+  f.requests[1]!.resolve({ items: [item("B")], next: "u.B" });
+  await tick();
+  assert.equal(ids(c), "B");
+  void c.setQuery("");
+  live.onEvent({ type: "item.created", item: item("C") });
+  f.requests[2]!.reject(new Error("boom"));
+  await tick();
+  live.onEvent({ type: "item.created", item: item("D") });
+  assert.equal(ids(c), "B");
+  void c.loadMore();
+  assert.deepEqual([f.requests[3]!.before, f.requests[3]!.q], ["u.B", "x"]);
+  // The next reload, for example after a reconnect, asks for the whole list.
+  void c.reload();
+  assert.equal(f.requests[4]!.q, "");
+});
+
 test("a page loaded after a reset started is dropped", async () => {
   const f = new Fake();
   const c = new Controller(f);
