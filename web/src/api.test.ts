@@ -47,6 +47,24 @@ test("createFile sends the file as a multipart part named file", async () => {
   assert.equal(await file.text(), "bytes");
 });
 
+test("a note goes along in the X-Note header, as base64 of its UTF-8 text", async () => {
+  const seen = serve(201, '{"id":"A"}');
+  const file = new NodeFile(["bytes"], "a.txt", { type: "text/plain" }) as unknown as File;
+  await api.createItem("x", "für März");
+  await api.createFile(file, "für März");
+  await api.createItem("x", "");
+  await api.createItem("x", " \n");
+  await api.createFile(file, "");
+  const text = { "Content-Type": "text/plain; charset=utf-8" };
+  assert.deepEqual(seen.map((s) => s.init.headers), [
+    { ...text, "X-Note": "ZsO8ciBNw6Ryeg==" },
+    { "X-Note": "ZsO8ciBNw6Ryeg==" },
+    text,
+    text,
+    {},
+  ]);
+});
+
 test("errors carry the server's message and status", async () => {
   serve(413, '{"error":"the item is too large"}');
   await assert.rejects(api.createItem("x"), (e: unknown) => e instanceof api.HTTPError && e.status === 413 && e.message === "the item is too large");

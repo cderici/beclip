@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 
 // The enrollment link comes from "beclip admin enroll", run before the test.
 const enrollLink = process.env.ENROLL_LINK ?? "";
+// The link for a second device comes from "Add device" in the first test.
+let deviceLink = "";
 
 /** Gives the context a virtual platform passkey authenticator. */
 async function addAuthenticator(context: BrowserContext, page: Page): Promise<void> {
@@ -21,6 +23,15 @@ async function addAuthenticator(context: BrowserContext, page: Page): Promise<vo
   });
 }
 
+/** Registers a passkey on this page with a one-time link; this also signs in. */
+async function enroll(page: Page, link: string, label: string): Promise<void> {
+  await page.goto(link);
+  await page.getByLabel("Device name").fill(label);
+  await page.getByRole("button", { name: "Register" }).click();
+  await expect(page.locator("#view-main")).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+}
+
 async function clipboardText(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
@@ -32,12 +43,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   const first = await context.newPage();
   await addAuthenticator(context, first);
 
-  // Enroll a passkey with the one-time link; this also signs in.
-  await first.goto(enrollLink);
-  await first.getByLabel("Device name").fill("e2e");
-  await first.getByRole("button", { name: "Register" }).click();
-  await expect(first.locator("#view-main")).toBeVisible();
-  await expect(first).toHaveURL(/\/$/);
+  await enroll(first, enrollLink, "e2e");
 
   // A second tab of the same browser shares the session.
   const second = await context.newPage();
@@ -66,7 +72,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
 
   // An item over 64 KiB is copied through ClipboardItem with a fetch.
   const big = "x".repeat(64 * 1024) + "end";
-  await first.getByLabel("New item").fill(big);
+  await first.getByLabel("New item", { exact: true }).fill(big);
   await first.getByRole("button", { name: "Add", exact: true }).click();
   const bigItem = second.locator("#items .item").first();
   await expect(bigItem.locator(".meta")).toContainText("KiB");
@@ -137,7 +143,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(second.locator("#items .item")).toHaveCount(1);
 
   // Notes: a note added on one tab shows on the other at once.
-  await first.getByLabel("New item").fill("https://example.com/report");
+  await first.getByLabel("New item", { exact: true }).fill("https://example.com/report");
   await first.getByRole("button", { name: "Add", exact: true }).click();
   const linkFirst = first.locator(".item", { hasText: "https://example.com/report" });
   const linkSecond = second.locator(".item", { hasText: "https://example.com/report" });
@@ -320,7 +326,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(linkFirst.getByRole("button", { name: "Edit note" })).toBeVisible();
   await expect(linkFirst.locator(".note-edit")).toHaveCount(1);
   await expect(linkFirst.getByRole("button", { name: "Save" })).toBeDisabled();
-  const newItem = first.getByLabel("New item");
+  const newItem = first.getByLabel("New item", { exact: true });
   await newItem.click();
   await first.keyboard.type("abc");
   release();
@@ -426,7 +432,7 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(other.locator("#items .item")).toHaveCount(3);
 
   // Links in text open in a new tab; trailing punctuation stays outside.
-  await first.getByLabel("New item").fill("docs at https://example.com/beclip. done");
+  await first.getByLabel("New item", { exact: true }).fill("docs at https://example.com/beclip. done");
   await first.getByRole("button", { name: "Add", exact: true }).click();
   const link = other.locator("#items .item .text a");
   await expect(link).toHaveAttribute("href", "https://example.com/beclip");
@@ -745,6 +751,12 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await sharer.setViewportSize({ width: 360, height: 740 });
   expect(await sharer.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 
+  // The menu makes a sign-in link for another device.
+  await first.getByRole("button", { name: "Menu" }).click();
+  await first.getByRole("button", { name: "Add device" }).click();
+  await expect(first.locator("#device-link")).toContainText("/enroll#t=");
+  deviceLink = (await first.locator("#device-link").textContent())!;
+
   // While a question waits, its arrival line follows the clock. This step
   // comes last: the fake clock covers every page of the context.
   const later = await context.newPage();
@@ -761,6 +773,208 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await later.getByRole("button", { name: "Discard" }).click();
   await expect(later.locator("#toast")).toHaveText("Share discarded");
 });
+
+test("a second device adds with notes: typed, pasted, dropped and shared", async ({ browser }) => {
+  expect(deviceLink, "the first test must make a link").toContain("/enroll#t=");
+  const context = await browser.newContext();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const page = await context.newPage();
+  await addAuthenticator(context, page);
+  await enroll(page, deviceLink, "e2e second device");
+  await page.evaluate(() => fetch("/api/items", { method: "DELETE" }));
+  await expect(page.locator(".item")).toHaveCount(0);
+  await expect(page.locator("#empty")).toBeVisible();
+
+  const text = page.getByLabel("New item", { exact: true });
+  const note = page.getByLabel("Note for the new item");
+  const addButton = page.locator("#add-form").getByRole("button", { name: "Add", exact: true });
+  const card = (name: string) => page.locator("#items .item", { hasText: name });
+  const noteOf = (name: string) => card(name).locator(".item-note");
+
+  // Enter in the note field adds the text with its note, in one request.
+  const requests: string[] = [];
+  const record = (r: Request) => {
+    if (r.method() !== "GET") requests.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  };
+  page.on("request", record);
+  await text.fill("typed text");
+  await note.fill(" für März ");
+  await note.press("Enter");
+  await expect(noteOf("typed text")).toHaveText("für März");
+  await expect(text).toHaveValue("");
+  await expect(note).toHaveValue("");
+  expect(requests).toEqual(["POST /api/items"]);
+
+  // With no text, Add adds nothing and keeps the note.
+  await note.fill("for a picture");
+  await addButton.click();
+  await expect(text).toBeFocused();
+  await expect(note).toHaveValue("for a picture");
+  expect(requests).toEqual(["POST /api/items"]);
+  page.off("request", record);
+
+  // Files pasted into the note field are uploaded with the note (a phone has
+  // no other place to paste); text goes into the field.
+  await pasteInto(page, "#add-note", { files: [["picture.txt", "p"]] });
+  await expect(noteOf("picture.txt")).toHaveText("for a picture");
+  await expect(note).toHaveValue("");
+  await page.evaluate(() => navigator.clipboard.writeText("from the clipboard"));
+  await note.focus();
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(note).toHaveValue("from the clipboard");
+
+  // The note goes with a text pasted anywhere, and with every dropped file.
+  await pasteInto(page, "body", { text: "pasted text" });
+  await expect(noteOf("pasted text")).toHaveText("from the clipboard");
+  await expect(note).toHaveValue("");
+  await note.fill("both files");
+  await drop(page, [["one.txt", "1"], ["two.txt", "2"]]);
+  await expect(noteOf("one.txt")).toHaveText("both files");
+  await expect(noteOf("two.txt")).toHaveText("both files");
+  await expect(note).toHaveValue("");
+
+  // While the box holds a text, the note stays with that text.
+  await text.fill("text in the box");
+  await note.fill("for the box");
+  await drop(page, [["dropped.txt", "3"]]);
+  await pasteInto(page, "body", { text: "pasted beside it" });
+  await expect(card("dropped.txt")).toHaveCount(1);
+  await expect(card("pasted beside it")).toHaveCount(1);
+  await expect(noteOf("dropped.txt")).toHaveCount(0);
+  await expect(noteOf("pasted beside it")).toHaveCount(0);
+  await expect(note).toHaveValue("for the box");
+  await addButton.click();
+  await expect(noteOf("text in the box")).toHaveText("for the box");
+
+  // A failed add puts text and note back, but only into an empty box.
+  const itemsRoute = /\/api\/items$/;
+  let fail = () => {};
+  await page.route(itemsRoute, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await new Promise<void>((resolve) => (fail = resolve));
+    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"boom"}' });
+  });
+  const posted = () => page.waitForRequest((r) => r.method() === "POST" && itemsRoute.test(r.url()));
+  const failNow = async () => {
+    const answered = page.waitForResponse((r) => itemsRoute.test(r.url()) && r.status() === 500);
+    fail();
+    await answered;
+    await expect(page.locator("#toast")).toHaveText("boom");
+  };
+  await text.fill("fails first");
+  await note.fill("its note");
+  let request = posted();
+  await addButton.click();
+  await request;
+  await expect(text).toHaveValue("");
+  await failNow();
+  await expect(text).toHaveValue("fails first");
+  await expect(note).toHaveValue("its note");
+  request = posted();
+  await addButton.click();
+  await request;
+  await text.fill("newer text");
+  await failNow();
+  await expect(text).toHaveValue("newer text");
+  await expect(note).toHaveValue("");
+  // The same when only a note was typed meanwhile.
+  await note.fill("newer text's note");
+  request = posted();
+  await addButton.click();
+  await request;
+  await note.fill("next note");
+  await failNow();
+  await expect(text).toHaveValue("");
+  await expect(note).toHaveValue("next note");
+  // For a paste, only its note goes back.
+  await note.fill("paste note");
+  request = posted();
+  await pasteInto(page, "body", { text: "fails too" });
+  await request;
+  await expect(note).toHaveValue("");
+  await failNow();
+  await expect(note).toHaveValue("paste note");
+  await expect(text).toHaveValue("");
+  await page.unroute(itemsRoute);
+  // The note of dropped files goes back only when none was added; the
+  // server refuses an empty file.
+  await drop(page, [["empty.txt", ""]]);
+  await expect(page.locator("#toast")).toHaveText("the item is empty");
+  await expect(note).toHaveValue("paste note");
+  await drop(page, [["full.txt", "4"], ["empty.txt", ""]]);
+  await expect(page.locator("#toast")).toHaveText("the item is empty");
+  await expect(noteOf("full.txt")).toHaveText("paste note");
+  await expect(note).toHaveValue("");
+
+  // The question about a share has its own note, for all its parts. A
+  // website that posts a note can't fill it in.
+  await expect
+    .poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistration("/share"))?.active?.state))
+    .toBe("activated");
+  const ask = page.locator("#share-ask");
+  const shareNote = page.getByLabel("Note for the shared item");
+  await share(page, { text: "shared text", note: "posted note" }, [{ name: "shared.txt", type: "text/plain", body: "5" }]);
+  await expect(ask.locator("pre")).toHaveText("shared text");
+  await expect(shareNote).toHaveValue("");
+  await expect(shareNote).not.toBeFocused();
+  await expect(shareNote).toBeEnabled();
+  await shareNote.fill("for the trip");
+  await shareNote.press("Enter");
+  await expect(shareNote).toBeDisabled();
+  await expect(page.locator("#toast")).toHaveText("Added from share");
+  await expect(noteOf("shared text")).toHaveText("for the trip");
+  await expect(noteOf("shared.txt")).toHaveText("for the trip");
+  await expect(ask).toBeHidden();
+
+  // An upload that is interrupted after the text asks again about the file,
+  // with the note. The next share's question starts without one.
+  await page.route(itemsRoute, (route) => {
+    const headers = route.request().headers();
+    if (route.request().method() !== "POST" || headers["content-type"]!.startsWith("text/plain")) return route.continue();
+    return route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"try later"}' });
+  });
+  await share(page, { text: "first half" }, [{ name: "second-half.txt", type: "text/plain", body: "6" }]);
+  await expect(shareNote).toBeEnabled();
+  await shareNote.fill("keep this note");
+  await ask.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.locator("#toast")).toHaveText("try later");
+  await expect(noteOf("first half")).toHaveText("keep this note");
+  await page.unroute(itemsRoute);
+  await share(page, { text: "another share" }, []);
+  await expect(ask.locator("li")).toHaveText(["second-half.txt (1 B)"]);
+  await expect(shareNote).toHaveValue("keep this note");
+  await ask.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(noteOf("second-half.txt")).toHaveText("keep this note");
+  await expect(ask.locator("pre")).toHaveText("another share");
+  await expect(shareNote).toHaveValue("");
+  await ask.getByRole("button", { name: "Discard" }).click();
+  await expect(page.locator("#toast")).toHaveText("Share discarded");
+});
+
+/** Files for a paste or a drop, as [name, content]. */
+type TestFiles = [name: string, content: string][];
+
+/** Pastes a text or files into the element that matches selector. */
+async function pasteInto(page: Page, selector: string, data: { text?: string; files?: TestFiles }): Promise<void> {
+  await page.evaluate(
+    ({ selector, data }) => {
+      const dt = new DataTransfer();
+      if (data.text !== undefined) dt.setData("text/plain", data.text);
+      for (const [name, content] of data.files ?? []) dt.items.add(new File([content], name, { type: "text/plain" }));
+      document.querySelector(selector)!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    },
+    { selector, data },
+  );
+}
+
+/** Drops files on the page. */
+async function drop(page: Page, files: TestFiles): Promise<void> {
+  await page.evaluate((files) => {
+    const dt = new DataTransfer();
+    for (const [name, content] of files) dt.items.add(new File([content], name, { type: "text/plain" }));
+    document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, files);
+}
 
 /**
  * Asks the server for the items that match q, as the page's own fetch

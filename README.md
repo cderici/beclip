@@ -23,11 +23,13 @@ clipboard: move it fast, keep it sealed.
 - **Adding:** paste anywhere on the page, drop images and files on it, or
   type into the box. Images and files can be up to 20 MiB by default.
 - **Android:** BeClip installs as an app and appears in the share sheet,
-  so other apps can send it text, links, images and files. Where the
-  browser has a share sheet, each card has a Share button.
+  so other apps can send it text, links, images and files. It asks before
+  it adds a share, and you can type a note there. Where the browser has a
+  share sheet, each card has a Share button.
 - **Live:** every open page shows new items at once.
-- **Notes:** a one-line note on any item says what it is for. Search
-  finds items by their notes too.
+- **Notes:** a one-line note on any item says what it is for. Type it
+  while adding the item, or later on its card. Search finds items by their
+  notes too.
 - **Sensitive items:** blurred until tapped, and deleted 15 minutes after
   being marked. Their note stays readable.
 - **Passkeys only:** no passwords. A signed-in device can add another one.

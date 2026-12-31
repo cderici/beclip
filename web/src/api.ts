@@ -20,8 +20,8 @@ export function setUnauthorizedHandler(f: () => void): void {
   onUnauthorized = f;
 }
 
-async function call(method: string, path: string, body?: BodyInit, contentType?: string): Promise<Response> {
-  const headers: Record<string, string> = {};
+async function call(method: string, path: string, body?: BodyInit, contentType?: string, more?: Record<string, string>): Promise<Response> {
+  const headers: Record<string, string> = { ...more };
   if (contentType) headers["Content-Type"] = contentType;
   const res = await fetch(path, { method, body, headers, credentials: "same-origin" });
   if (res.ok) return res;
@@ -49,15 +49,22 @@ export async function listItems(before?: string | null, q?: string): Promise<Pag
   return (await call("GET", "/api/items" + (qs ? "?" + qs : ""))).json();
 }
 
-export async function createItem(text: string): Promise<Item> {
-  return (await call("POST", "/api/items", text, "text/plain; charset=utf-8")).json();
+/** The header with a new item's note, as base64 of its UTF-8 text; none for a blank note. */
+function noteHeader(note: string): Record<string, string> {
+  if (note.trim() === "") return {};
+  return { "X-Note": btoa(String.fromCharCode(...new TextEncoder().encode(note))) };
 }
 
-/** Uploads an image or file; the browser sets the multipart boundary. */
-export async function createFile(file: File): Promise<Item> {
+/** Adds a text, with a note unless that is blank. */
+export async function createItem(text: string, note = ""): Promise<Item> {
+  return (await call("POST", "/api/items", text, "text/plain; charset=utf-8", noteHeader(note))).json();
+}
+
+/** Uploads an image or file like createItem; the browser sets the multipart boundary. */
+export async function createFile(file: File, note = ""): Promise<Item> {
   const form = new FormData();
   form.append("file", file, file.name);
-  return (await call("POST", "/api/items", form)).json();
+  return (await call("POST", "/api/items", form, undefined, noteHeader(note))).json();
 }
 
 /** Changes flags or the note; an empty note removes it. */

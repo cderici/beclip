@@ -75,6 +75,13 @@ export interface Pending {
   /** When the share arrived, in milliseconds since the epoch (from its id). */
   at: number;
   parts: PendingPart[];
+  /** The user's note for the items of this share, "" for none. */
+  note: string;
+  /**
+   * Sets the note and keeps it with the share, so it is still there when
+   * the upload is interrupted and the rest is asked about again.
+   */
+  keepNote(note: string): Promise<void>;
   /** Forgets a part after its upload; the share ends with its last part. */
   done(part: PendingPart): Promise<void>;
 }
@@ -160,6 +167,7 @@ export async function pendingShares(cache: CacheLike): Promise<Pending[]> {
   for (const [id, keys] of shares) {
     const base = `${prefix}${id}/`;
     const metaKey = base + "meta";
+    const noteKey = base + "note";
     if (!keys.includes(metaKey)) continue;
     let meta: Meta;
     try {
@@ -182,17 +190,34 @@ export async function pendingShares(cache: CacheLike): Promise<Pending[]> {
       const name = decodeURIComponent(res.headers.get("X-Name") ?? "");
       parts.push({ kind: "file", key, name, type: res.headers.get("X-Type") ?? "", body: await res.blob() });
     }
-    if (parts.length === 0) {
+    // Meta goes last: a share with meta is found again and cleaned up here.
+    const forget = async () => {
+      await cache.delete(noteKey);
       await cache.delete(metaKey);
+    };
+    if (parts.length === 0) {
+      await forget();
       continue;
     }
     let left = parts.length;
     out.push({
       at: timeOf(id),
       parts,
+      note: (await (await cache.match(noteKey))?.text()) ?? "",
+      async keepNote(note) {
+        this.note = note;
+        try {
+          if (note === "") await cache.delete(noteKey);
+          else await cache.put(noteKey, new Response(note, { headers: { "Content-Type": "text/plain; charset=utf-8" } }));
+        } catch {
+          // The storage is full: the note goes with this upload only, and
+          // an older one must not come back.
+          await cache.delete(noteKey).catch(() => false);
+        }
+      },
       done: async (part) => {
         await cache.delete(part.key);
-        if (--left === 0) await cache.delete(metaKey);
+        if (--left === 0) await forget();
       },
     });
   }

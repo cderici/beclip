@@ -80,6 +80,53 @@ test("a stored share comes back part by part and is gone after the last", async 
   assert.equal(cache.entries.size, 0);
 });
 
+test("a kept note comes back with the parts still to upload and goes with the last one", async () => {
+  const cache = new MapCache();
+  await storeShare(cache, { title: "", text: "t", url: "", files: [{ name: "a", type: "", body: new Blob(["1"]) }] }, 1000);
+  let share = (await pendingShares(cache))[0]!;
+  assert.equal(share.note, "");
+  await share.keepNote("für März");
+  assert.equal(share.note, "für März");
+  await share.done(share.parts[0]!);
+  // The app is closed here; the file is still to upload.
+  share = (await pendingShares(cache))[0]!;
+  assert.deepEqual(await Promise.all(share.parts.map(describe)), ["file:a||1"]);
+  assert.equal(share.note, "für März");
+  await share.done(share.parts[0]!);
+  assert.equal(cache.entries.size, 0);
+});
+
+test("an emptied note is forgotten", async () => {
+  const cache = new MapCache();
+  await storeShare(cache, { title: "", text: "t", url: "", files: [] }, 1000);
+  await (await pendingShares(cache))[0]!.keepNote("old");
+  await (await pendingShares(cache))[0]!.keepNote("");
+  assert.equal((await pendingShares(cache))[0]!.note, "");
+});
+
+test("a note that can't be kept still goes with this upload; an older one is forgotten", async () => {
+  const cache = new MapCache();
+  await storeShare(cache, { title: "", text: "t", url: "", files: [] }, 1000);
+  await (await pendingShares(cache))[0]!.keepNote("older");
+  cache.put = async () => {
+    throw new Error("QuotaExceededError");
+  };
+  const share = (await pendingShares(cache))[0]!;
+  await share.keepNote("n");
+  assert.equal(share.note, "n");
+  assert.equal((await pendingShares(cache))[0]!.note, "");
+});
+
+test("a share whose parts are all gone is removed with its note", async () => {
+  const cache = new MapCache();
+  await storeShare(cache, { title: "", text: "t", url: "", files: [] }, 1000);
+  await (await pendingShares(cache))[0]!.keepNote("n");
+  // The app was closed right after the last part was deleted.
+  await cache.delete([...cache.entries.keys()].find((k) => k.endsWith("/text"))!);
+  assert.deepEqual(await pendingShares(cache), []);
+  assert.equal(cache.entries.size, 0);
+});
+
 test("several waiting shares are all kept and come back oldest first", async () => {
   const cache = new MapCache();
   await storeShare(cache, { title: "", text: "second", url: "", files: [] }, 2000);

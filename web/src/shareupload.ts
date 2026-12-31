@@ -6,8 +6,8 @@ import type { Pending, PendingPart } from "./share";
 import { formatSize, relativeTime } from "./time";
 
 export interface UploadDeps {
-  createItem(text: string): Promise<unknown>;
-  createFile(part: Extract<PendingPart, { kind: "file" }>): Promise<unknown>;
+  createItem(text: string, note: string): Promise<unknown>;
+  createFile(part: Extract<PendingPart, { kind: "file" }>, note: string): Promise<unknown>;
   /** Shows a message to the user. */
   report(message: string): void;
   /** The HTTP status of a failed request, or undefined for other errors. */
@@ -25,20 +25,20 @@ export interface UploadResult {
 }
 
 /**
- * Uploads the parts in order. A part the server refuses (400, 413, 415) is
- * dropped and listed in refused, named, for one message at the end; any
- * other failure is reported at once, with the refusals so far, and stops
- * the run, keeping that part and all later ones for the next start. A 401
- * itself is not reported: the API layer then shows the sign-in view, and
- * signing in starts a new run.
+ * Uploads the parts in order, each with its share's note. A part the
+ * server refuses (400, 413, 415) is dropped and listed in refused, named,
+ * for one message at the end; any other failure is reported at once, with
+ * the refusals so far, and stops the run, keeping that part and all later
+ * ones for the next start. A 401 itself is not reported: the API layer
+ * then shows the sign-in view, and signing in starts a new run.
  */
 export async function uploadShares(pendings: Pending[], deps: UploadDeps): Promise<UploadResult> {
   const result: UploadResult = { added: 0, refused: [], stopped: false };
   for (const share of pendings) {
     for (const part of share.parts) {
       try {
-        if (part.kind === "text") await deps.createItem(part.text);
-        else await deps.createFile(part);
+        if (part.kind === "text") await deps.createItem(part.text, share.note);
+        else await deps.createFile(part, share.note);
         result.added++;
         await share.done(part);
       } catch (e) {
@@ -69,7 +69,8 @@ export function summary(r: UploadResult): string | null {
   return `Added from share, except ${r.refused.join("; ")}`;
 }
 
-export type Decision = "add" | "discard";
+/** The answer to a question: Add with a note ("" for none), or Discard. */
+export type Decision = { add: true; note: string } | { add: false };
 
 export interface ReviewDeps extends UploadDeps {
   /** Shows one share and waits for the user's choice. */
@@ -77,20 +78,22 @@ export interface ReviewDeps extends UploadDeps {
 }
 
 /**
- * Asks about each share, oldest first. Add uploads it with uploadShares and
- * reports the summary; Discard forgets every part, so nothing of it is
- * uploaded, and reports "Share discarded". Any website can send a share,
- * so nothing is uploaded unasked. Stops at the first upload that stops,
- * leaving that share's remaining parts and all later shares for the next
- * start.
+ * Asks about each share, oldest first. Add keeps the note with the share,
+ * uploads it with uploadShares and reports the summary; Discard forgets
+ * every part, so nothing of it is uploaded, and reports "Share discarded".
+ * Any website can send a share, so nothing is uploaded unasked. Stops at
+ * the first upload that stops, leaving that share's remaining parts and
+ * all later shares for the next start.
  */
 export async function reviewShares(pendings: Pending[], deps: ReviewDeps): Promise<void> {
   for (const share of pendings) {
-    if ((await deps.ask(share)) === "discard") {
+    const decision = await deps.ask(share);
+    if (!decision.add) {
       for (const part of share.parts) await share.done(part);
       deps.report("Share discarded");
       continue;
     }
+    await share.keepNote(decision.note);
     const result = await uploadShares([share], deps);
     if (result.stopped) return;
     const message = summary(result);

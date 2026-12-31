@@ -9,10 +9,14 @@ class Failure extends Error {
   }
 }
 
+/** The note parts of a share for tests that don't look at its note. */
+const noNote = { note: "", keepNote: async () => {} };
+
 /** A share of text parts; done() records what was forgotten. */
 function share(texts: string[], forgotten: string[]): Pending {
   return {
     at: 0,
+    ...noNote,
     parts: texts.map((t): PendingPart => ({ kind: "text", key: t, text: t })),
     done: async (p) => void forgotten.push(p.key),
   };
@@ -100,6 +104,7 @@ test("files go through createFile, and a refused one is named", async () => {
   const files: string[] = [], forgotten: string[] = [];
   const pending: Pending = {
     at: 0,
+    ...noNote,
     parts: [
       { kind: "file", key: "f", name: "a.png", type: "image/png", body: new Blob(["x"]) },
       { kind: "file", key: "g", name: "huge.bin", type: "", body: new Blob(["y"]) },
@@ -124,10 +129,17 @@ test("files go through createFile, and a refused one is named", async () => {
 function loggedShare(texts: string[], log: string[]): Pending {
   return {
     at: 0,
+    note: "",
+    async keepNote(note) {
+      log.push(`keep note ${note}`);
+      this.note = note;
+    },
     parts: texts.map((t): PendingPart => ({ kind: "text", key: t, text: t })),
     done: async (p) => void log.push(`done ${p.key}`),
   };
 }
+
+const add = (note = ""): Decision => ({ add: true, note });
 
 /** Review deps that log every call; ask answers from decisions in order. */
 function reviewDeps(log: string[], decisions: Decision[], fail: Record<string, Failure> = {}): ReviewDeps {
@@ -136,8 +148,8 @@ function reviewDeps(log: string[], decisions: Decision[], fail: Record<string, F
       log.push(`ask ${s.parts.map((p) => p.key).join(",")}`);
       return decisions.shift() ?? assert.fail("asked too often");
     },
-    createItem: async (text) => {
-      log.push(`send ${text}`);
+    createItem: async (text, note) => {
+      log.push(`send ${text}${note === "" ? "" : ` (${note})`}`);
       if (fail[text]) throw fail[text];
     },
     createFile: async () => assert.fail("no files"),
@@ -148,26 +160,42 @@ function reviewDeps(log: string[], decisions: Decision[], fail: Record<string, F
 
 test("each share is asked first: Add uploads it, Discard forgets it unsent", async () => {
   const log: string[] = [];
-  await reviewShares([loggedShare(["a", "b"], log), loggedShare(["c", "d"], log)], reviewDeps(log, ["add", "discard"]));
+  await reviewShares([loggedShare(["a", "b"], log), loggedShare(["c", "d"], log)], reviewDeps(log, [add(), { add: false }]));
   assert.deepEqual(log, [
-    "ask a,b", "send a", "done a", "send b", "done b", "report Added from share",
+    "ask a,b", "keep note ", "send a", "done a", "send b", "done b", "report Added from share",
     "ask c,d", "done c", "done d", "report Share discarded",
   ]);
+});
+
+test("the note is kept before the first upload and goes with every part", async () => {
+  const log: string[] = [];
+  await reviewShares([loggedShare(["a", "b"], log), loggedShare(["c"], log)], reviewDeps(log, [add("for the trip"), add()]));
+  assert.deepEqual(log, [
+    "ask a,b", "keep note for the trip", "send a (for the trip)", "done a", "send b (for the trip)", "done b", "report Added from share",
+    "ask c", "keep note ", "send c", "done c", "report Added from share",
+  ]);
+  const notes: string[] = [];
+  const file: PendingPart = { kind: "file", key: "f", name: "a.png", type: "image/png", body: new Blob(["x"]) };
+  await uploadShares([{ ...loggedShare([], log), parts: [file], note: "holiday" }], {
+    ...reviewDeps(log, []),
+    createFile: async (p, note) => void notes.push(`${p.name}: ${note}`),
+  });
+  assert.deepEqual(notes, ["a.png: holiday"]);
 });
 
 test("an upload that stops ends the review; later shares wait unasked", async () => {
   const log: string[] = [];
   await reviewShares(
     [loggedShare(["a"], log), loggedShare(["d"], log)],
-    reviewDeps(log, ["add", "add"], { a: new Failure(503, "request failed (503)") }),
+    reviewDeps(log, [add(), add()], { a: new Failure(503, "request failed (503)") }),
   );
-  assert.deepEqual(log, ["ask a", "send a", "report request failed (503)"]);
+  assert.deepEqual(log, ["ask a", "keep note ", "send a", "report request failed (503)"]);
 });
 
 test("a refused part is named in the share's summary", async () => {
   const log: string[] = [];
-  await reviewShares([loggedShare(["big", "b"], log)], reviewDeps(log, ["add"], { big: new Failure(413, "too large") }));
-  assert.deepEqual(log, ["ask big,b", "send big", "done big", "send b", "done b", "report Added from share, except the text: too large"]);
+  await reviewShares([loggedShare(["big", "b"], log)], reviewDeps(log, [add()], { big: new Failure(413, "too large") }));
+  assert.deepEqual(log, ["ask big,b", "keep note ", "send big", "done big", "send b", "done b", "report Added from share, except the text: too large"]);
 });
 
 test("no waiting share asks nothing", async () => {

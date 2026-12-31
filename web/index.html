@@ -57,18 +57,22 @@
     </section>
 
     <section id="view-main" hidden>
-      <section id="share-ask" class="panel share-ask lit" aria-labelledby="share-ask-title" hidden>
+      <form id="share-ask" class="panel share-ask lit" aria-labelledby="share-ask-title" hidden>
         <h2 id="share-ask-title"></h2>
         <p id="share-ask-when" class="when"></p>
         <pre id="share-ask-text" hidden></pre>
         <ul id="share-ask-files"></ul>
+        <label class="note-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>
+          <input id="share-ask-note" maxlength="1000" placeholder="Note (optional)" autocomplete="off" aria-label="Note for the shared item">
+        </label>
         <p class="note">Websites can send shares too. Add this only if you shared it.</p>
         <div class="actions">
           <button type="button" id="share-discard">Discard</button>
           <span class="spacer"></span>
-          <button type="button" id="share-add" class="primary">Add</button>
+          <button type="submit" id="share-add" class="primary">Add</button>
         </div>
-      </section>
+      </form>
 
       <div id="device-panel" class="panel device" hidden>
         <p>Open this link on the new device before <span id="device-expiry"></span>. It works once.</p>
@@ -83,7 +87,13 @@
 
       <form id="add-form" class="panel add lit">
         <textarea id="add-text" rows="1" placeholder="Paste or drop anywhere, or type here" aria-label="New item"></textarea>
-        <button type="submit" class="primary">Add</button>
+        <div class="add-row">
+          <label class="note-field">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>
+            <input id="add-note" maxlength="1000" placeholder="Note (optional)" autocomplete="off" aria-label="Note for the new item">
+          </label>
+          <button type="submit" class="primary">Add</button>
+        </div>
       </form>
 
       <p id="loading" class="empty">Loading…</p>

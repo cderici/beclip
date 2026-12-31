@@ -46,12 +46,12 @@ async function showShareWaiting(): Promise<void> {
 
 /**
  * Shows a share in the question panel and waits for Add or Discard. The
- * panel shows only this share's parts, as plain text. A question takes the
- * place of the one before it, so for its first half second both buttons
- * are disabled and the panel keeps at least its old height; an answer
- * disables the buttons again. So the second tap of a double tap answers
- * nothing, and the page beneath doesn't move under it. The panel stays
- * until the review ends.
+ * panel shows only this share's parts, as plain text, and a field for the
+ * user's note. A question takes the place of the one before it, so for its
+ * first half second the buttons and the field are disabled and the panel
+ * keeps at least its old height; an answer disables them again. So the
+ * second tap of a double tap answers nothing, and the page beneath doesn't
+ * move under it. The panel stays until the review ends.
  */
 function askAboutShare(share: Pending): Promise<Decision> {
   const panel = $("share-ask");
@@ -73,23 +73,29 @@ function askAboutShare(share: Pending): Promise<Decision> {
   );
   const add = $<HTMLButtonElement>("share-add");
   const discard = $<HTMLButtonElement>("share-discard");
-  add.disabled = discard.disabled = true;
+  const note = $<HTMLInputElement>("share-ask-note");
+  note.value = share.note;
+  add.disabled = discard.disabled = note.disabled = true;
   window.setTimeout(() => {
-    add.disabled = discard.disabled = false;
+    add.disabled = discard.disabled = note.disabled = false;
     panel.style.minHeight = "";
   }, 500);
   panel.hidden = false;
   announce(title);
   return new Promise((resolve) => {
-    const answer = (d: Decision) => () => {
-      add.removeEventListener("click", onAdd);
+    const answer = (d: Decision) => {
+      panel.removeEventListener("submit", onAdd);
       discard.removeEventListener("click", onDiscard);
-      add.disabled = discard.disabled = true;
+      add.disabled = discard.disabled = note.disabled = true;
       resolve(d);
     };
-    const onAdd = answer("add");
-    const onDiscard = answer("discard");
-    add.addEventListener("click", onAdd);
+    // Enter in the note field submits too, but not while Add is disabled.
+    const onAdd = (e: Event) => {
+      e.preventDefault();
+      answer({ add: true, note: note.value });
+    };
+    const onDiscard = () => answer({ add: false });
+    panel.addEventListener("submit", onAdd);
     discard.addEventListener("click", onDiscard);
   });
 }
@@ -112,10 +118,10 @@ async function reviewPendingShares(): Promise<void> {
     if (pendings.length === 0) return;
     await reviewShares(pendings, {
       ask: askAboutShare,
-      createItem: (text) => api.createItem(text),
-      createFile: (part) => {
+      createItem: (text, note) => api.createItem(text, note),
+      createFile: (part, note) => {
         if (part.body.size > 1024 * 1024) toast(`Uploading ${part.name}…`);
-        return api.createFile(new File([part.body], part.name, { type: part.type }));
+        return api.createFile(new File([part.body], part.name, { type: part.type }), note);
       },
       report: toast,
       statusOf: (e) => (e instanceof api.HTTPError ? e.status : undefined),
@@ -689,30 +695,74 @@ function sentinelOnScreen(): boolean {
   return !sentinel.hidden && sentinel.getBoundingClientRect().top < window.innerHeight;
 }
 
-async function upload(file: File): Promise<void> {
-  if (file.size > 1024 * 1024) toast(`Uploading ${file.name}…`);
+// ---- Adding ----------------------------------------------------------
+
+/** The add box: the text, and the note for it. */
+const addBox = { text: $<HTMLTextAreaElement>("add-text"), note: $<HTMLInputElement>("add-note") };
+
+/**
+ * Empties the note field for an item that is pasted or dropped, and
+ * returns the note. While the box holds a text, the note belongs to that
+ * text: it stays, and the item gets none.
+ */
+function takeNote(): string {
+  if (addBox.text.value !== "") return "";
+  const note = addBox.note.value;
+  addBox.note.value = "";
+  return note;
+}
+
+/**
+ * Puts the text and the note of a failed add back into the box, if the box
+ * is still empty: a note must not end up next to another text.
+ */
+function putBack(text: string, note: string): void {
+  if (addBox.text.value !== "" || addBox.note.value !== "") return;
+  addBox.text.value = text;
+  addBox.note.value = note;
+}
+
+/** Runs one add; a failure shows a message and returns false. */
+async function added(request: Promise<Item>): Promise<boolean> {
   try {
-    await api.createFile(file);
+    await request;
+    return true;
   } catch (e) {
     toast(errorText(e));
+    return false;
   }
+}
+
+/** Adds what the box holds. */
+async function addTyped(): Promise<void> {
+  const text = addBox.text.value;
+  if (text === "") {
+    addBox.text.focus();
+    return;
+  }
+  const note = addBox.note.value;
+  addBox.text.value = addBox.note.value = "";
+  if (!(await added(api.createItem(text, note)))) putBack(text, note);
+}
+
+async function addPasted(text: string): Promise<void> {
+  const note = takeNote();
+  if (!(await added(api.createItem(text, note)))) putBack("", note);
 }
 
 /**
  * Uploads files one at a time, in order: their cards keep the order they
- * were dropped in, and one file at a time is in memory on the server.
+ * were dropped in, and one file at a time is in memory on the server. Each
+ * gets the note; it comes back only when no file was added.
  */
 async function uploadAll(files: File[]): Promise<void> {
-  for (const f of files) await upload(f);
-}
-
-async function add(text: string): Promise<void> {
-  if (text === "") return;
-  try {
-    await api.createItem(text);
-  } catch (e) {
-    toast(errorText(e));
+  const note = takeNote();
+  let any = false;
+  for (const file of files) {
+    if (file.size > 1024 * 1024) toast(`Uploading ${file.name}…`);
+    if (await added(api.createFile(file, note))) any = true;
   }
+  if (!any) putBack("", note);
 }
 
 function startMain(): void {
@@ -776,10 +826,7 @@ function wire(): void {
 
   $<HTMLFormElement>("add-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const box = $<HTMLTextAreaElement>("add-text");
-    const text = box.value;
-    box.value = "";
-    void add(text);
+    void addTyped();
   });
 
   let searchTimer = 0;
@@ -798,20 +845,21 @@ function wire(): void {
     const target = e.target instanceof Element ? e.target : null;
     const text = e.clipboardData?.getData("text/plain") ?? "";
     const files = [...(e.clipboardData?.files ?? [])];
-    if (target?.id === "add-text") {
-      // On a phone the text box is the only place to paste: files with no
-      // text are uploaded, text goes into the box as usual.
+    if (target === addBox.text || target === addBox.note) {
+      // On a phone the add box is the only place to paste: files with no
+      // text are uploaded, text goes into the field as usual.
       if (text === "" && files.length > 0) {
         e.preventDefault();
         void uploadAll(files);
       }
       return;
     }
-    // Every other text field (search, device name, notes) takes its own pastes.
+    // Every other text field (search, device name, a card's or share's
+    // note) takes its own pastes.
     if (target?.closest("input, textarea")) return;
     if (text !== "") {
       e.preventDefault();
-      void add(text);
+      void addPasted(text);
     } else if (files.length > 0) {
       e.preventDefault();
       void uploadAll(files);
