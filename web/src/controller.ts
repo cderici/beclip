@@ -124,10 +124,16 @@ export class Controller {
     this.deps.setTimeout(() => this.connect(), reconnectDelay(this.failures++));
   }
 
-  /** Searches for q ("" lists everything). */
-  setQuery(q: string): Promise<void> {
+  /**
+   * Searches for q ("" lists everything). Sends nothing and returns false
+   * when q is already the search asked for, and the list answers it or a
+   * running reload will.
+   */
+  setQuery(q: string): boolean {
+    if (q === this.query && (q === this.shown || this.state.reloading)) return false;
     this.query = q;
-    return this.reload();
+    void this.reload();
+    return true;
   }
 
   /** Reloads the first page. Only the latest of overlapping reloads applies. */

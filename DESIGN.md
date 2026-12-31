@@ -86,7 +86,8 @@ GET    /healthz   /readyz
 
 ## Frontend
 
-- Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, note, delete and a sensitive toggle, plus there's a search box.
+- Pinned items in their own section on top, then the rest newest first, growing downward with infinite scroll. Each item has **Copy**, pin, note, delete and a sensitive toggle.
+- **Search:** a button in the header opens the search field, so the add box is the only box on the page. The button, or Escape in the field, closes it and shows the whole list again. The button is orange while the field is open, and stays orange when the whole list could not be loaded and the matches are still shown.
 - **Adding:** a paste anywhere on the page adds an item (its text when the clipboard has text, otherwise its images and files), drag-and-drop adds images and files, and a text box covers mobile (images and files pasted into it are uploaded). The box has a field for a note. The note goes with the text in the box; while the box is empty, it goes with what is pasted or dropped, on each file when there are several. A failed add puts the text and the note back if the box is still empty; for a paste or a drop only the note comes back, and for files only if none was added.
 - **Cards:** images show inline; files show their name and type with a **Download** button instead of **Copy**; links in text open in a new tab. Where the browser has a share sheet (Chrome on Android, Windows and macOS; not Linux), each card has a **Share** button: text up to 120 KiB as text, longer text as a .txt file, images and files as files. Chrome shares only images, audio, video, PDF and text-like files, so other types say so before anything is downloaded.
 - **Copy rules (iOS Safari is strict about user gestures):**

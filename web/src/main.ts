@@ -191,6 +191,7 @@ const rows = new Map<string, { item: Item; li: HTMLLIElement }>();
 function render(): void {
   $("status-text").textContent = statusWords[controller.status];
   $("status").classList.toggle("down", controller.status !== "live");
+  $("search-button").classList.toggle("on", controller.state.searching);
 
   // A note input or Note button loses its focus when its card is replaced
   // or moved below; the focus (and the input's selection) comes back at
@@ -780,6 +781,32 @@ function stopMain(): void {
   show("login");
 }
 
+// ---- Search ----------------------------------------------------------
+
+const searchBox = $<HTMLInputElement>("search");
+let searchTimer = 0;
+
+/** Filters the list by the text in the search field. */
+function search(): void {
+  // The field opens at any scroll position, and the first match is on top.
+  if (controller.setQuery(searchBox.value)) window.scrollTo(0, 0);
+}
+
+function openSearch(): void {
+  $("search-row").hidden = false;
+  $("search-button").setAttribute("aria-expanded", "true");
+  searchBox.focus();
+}
+
+/** Closes the search field and shows the whole list again. */
+function closeSearch(): void {
+  searchBox.value = "";
+  search();
+  $("search-row").hidden = true;
+  $("search-button").setAttribute("aria-expanded", "false");
+  $("search-button").focus();
+}
+
 // ---- Menu ------------------------------------------------------------
 
 function openMenu(): void {
@@ -829,12 +856,19 @@ function wire(): void {
     void addTyped();
   });
 
-  let searchTimer = 0;
-  $<HTMLInputElement>("search").addEventListener("input", (e) => {
+  $("search-button").addEventListener("click", () => {
+    if ($("search-row").hidden) openSearch();
+    else closeSearch();
+  });
+  searchBox.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = window.setTimeout(() => {
-      void controller.setQuery((e.target as HTMLInputElement).value);
-    }, 250);
+    searchTimer = window.setTimeout(search, 250);
+  });
+  searchBox.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.isComposing) return;
+    // The browser would empty the field, also when Escape is for the menu.
+    e.preventDefault();
+    if ($("menu").hidden) closeSearch();
   });
 
   // A paste anywhere adds an item, except inside the text fields. Text

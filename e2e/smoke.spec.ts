@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 const enrollLink = process.env.ENROLL_LINK ?? "";
 // The link for a second device comes from "Add device" in the first test.
 let deviceLink = "";
+// The page of that device, signed in by the second test and used by the later ones.
+let device: Page | undefined;
 
 /** Gives the context a virtual platform passkey authenticator. */
 async function addAuthenticator(context: BrowserContext, page: Page): Promise<void> {
@@ -157,10 +159,11 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(linkSecond.locator(".item-note")).toHaveText("for the March invoice");
 
   // Search finds the item by its note.
-  await second.getByLabel("Search").fill("march");
+  await second.getByRole("button", { name: "Search" }).click();
+  await second.getByRole("searchbox").fill("march");
   await expect(second.locator(".item")).toHaveCount(1);
   await expect(second.locator(".item .item-note")).toHaveText("for the March invoice");
-  await second.getByLabel("Search").fill("");
+  await second.getByRole("button", { name: "Search" }).click();
   await expect(second.locator(".item")).toHaveCount(2);
 
   // An open editor keeps its text, focus and caret while the card is built
@@ -240,12 +243,12 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   await expect(linkFirst.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await firstInput.press("Escape");
   await expect(linkFirst.locator(".note-edit")).toHaveCount(1);
-  await first.getByLabel("Search").click();
+  await first.getByLabel("New item", { exact: true }).click();
   failNow();
   await expect(first.locator("#toast")).toHaveText("boom");
   await expect(linkFirst.getByRole("button", { name: "Save" })).toBeEnabled();
   await expect(linkFirst.getByRole("button", { name: "Cancel" })).toBeEnabled();
-  await expect(first.getByLabel("Search")).toBeFocused();
+  await expect(first.getByLabel("New item", { exact: true })).toBeFocused();
   await linkFirst.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => patches).toBe(2);
   failNow();
@@ -425,10 +428,11 @@ test("enroll, paste, live update, copy, show more, pin, unpin, sensitive, delete
   expect(fetched).toEqual(['attachment; filename="notes \\"v2\\".txt"', "hello file\n"]);
 
   // Search finds the file by its name.
-  await other.getByLabel("Search").fill("notes");
+  await other.getByRole("button", { name: "Search" }).click();
+  await other.getByRole("searchbox").fill("notes");
   await expect(other.locator("#items .item")).toHaveCount(1);
   await expect(other.locator("#items .item .file .name")).toHaveText('notes "v2".txt');
-  await other.getByLabel("Search").fill("");
+  await other.getByRole("searchbox").press("Escape");
   await expect(other.locator("#items .item")).toHaveCount(3);
 
   // Links in text open in a new tab; trailing punctuation stays outside.
@@ -781,6 +785,7 @@ test("a second device adds with notes: typed, pasted, dropped and shared", async
   const page = await context.newPage();
   await addAuthenticator(context, page);
   await enroll(page, deviceLink, "e2e second device");
+  device = page;
   await page.evaluate(() => fetch("/api/items", { method: "DELETE" }));
   await expect(page.locator(".item")).toHaveCount(0);
   await expect(page.locator("#empty")).toBeVisible();
@@ -949,6 +954,130 @@ test("a second device adds with notes: typed, pasted, dropped and shared", async
   await expect(shareNote).toHaveValue("");
   await ask.getByRole("button", { name: "Discard" }).click();
   await expect(page.locator("#toast")).toHaveText("Share discarded");
+});
+
+test("search opens from the header and closes to the whole list", async () => {
+  const page = device!;
+  expect(page, "the second test must sign in").toBeDefined();
+  await page.evaluate(async () => {
+    await fetch("/api/items", { method: "DELETE" });
+    for (const body of ["alpha one", "beta two"]) {
+      await fetch("/api/items", { method: "POST", headers: { "Content-Type": "text/plain" }, body });
+    }
+  });
+  await expect(page.locator(".item .text")).toHaveText(["beta two", "alpha one"]);
+  const button = page.getByRole("button", { name: "Search" });
+  const field = page.locator("#search");
+  let lists = 0;
+  const countLists = (r: Request) => {
+    if (r.method() === "GET" && new URL(r.url()).pathname === "/api/items") lists++;
+  };
+  page.on("request", countLists);
+
+  // The page has only the add box until the button opens the field. Closing
+  // it without a search asks the server for nothing: neither unused, nor
+  // with a text typed right before (the search starts after 250 ms).
+  await expect(field).toBeHidden();
+  await button.click();
+  await expect(field).toBeFocused();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await button.click();
+  await expect(field).toBeHidden();
+  await expect(button).toBeFocused();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.click();
+  await field.evaluate((el: HTMLInputElement) => {
+    el.value = "alp";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await expect(field).toBeHidden();
+  await expect(button).toBeFocused();
+  await page.waitForTimeout(400);
+  expect(lists).toBe(0);
+
+  // Escape with the menu open closes only the menu; the search stays. The
+  // menu opens above the field.
+  await button.click();
+  await expect(field).toHaveValue("");
+  await page.keyboard.type("alp");
+  await expect(page.locator(".item .text")).toHaveText(["alpha one"]);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await field.focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#menu")).toBeHidden();
+  await page.waitForTimeout(400);
+  await expect(field).toHaveValue("alp");
+  await expect(page.locator(".item .text")).toHaveText(["alpha one"]);
+  expect(lists).toBe(1);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Add device" }).click();
+  await expect(page.locator("#device-link")).toContainText("/enroll#t=");
+  await page.getByRole("button", { name: "Close" }).click();
+
+  // The field is gone while signed out; after sign-in the search is back.
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.locator("#view-login")).toBeVisible();
+  await expect(field).toBeHidden();
+  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  await expect(field).toHaveValue("alp");
+  await expect(field).toBeVisible();
+  await expect(page.locator(".item .text")).toHaveText(["alpha one"]);
+  // When the whole list can't be loaded, the matches stay and the button
+  // stays orange; closing the field again asks again.
+  const isList = (url: URL) => url.pathname === "/api/items";
+  await page.route(isList, (route) => route.fulfill({ status: 502, contentType: "application/json", body: '{"error":"try later"}' }), { times: 1 });
+  await field.press("Escape");
+  await expect(field).toBeHidden();
+  await expect(page.locator("#toast")).toHaveText("try later");
+  await expect(page.locator(".item .text")).toHaveText(["alpha one"]);
+  await expect(button).toHaveClass("icon on");
+  await button.click();
+  await field.press("Escape");
+  await expect(page.locator(".item .text")).toHaveText(["beta two", "alpha one"]);
+  await expect(button).toHaveClass("icon");
+  page.off("request", countLists);
+
+  // A search from further down the page starts at its first match, and
+  // closing it starts at the top of the whole list.
+  await page.evaluate(async () => {
+    for (let i = 10; i < 30; i++) {
+      await fetch("/api/items", { method: "POST", headers: { "Content-Type": "text/plain" }, body: `row ${i}` });
+    }
+  });
+  await expect(page.locator(".item")).toHaveCount(22);
+  const scrollY = () => page.evaluate(() => Math.round(window.scrollY));
+  const scrollDown = async () => {
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await expect.poll(scrollY).toBe(900);
+  };
+  await scrollDown();
+  await button.click();
+  expect(await scrollY()).toBe(900);
+  await field.fill("row");
+  await expect(page.locator(".item")).toHaveCount(20);
+  expect(await scrollY()).toBe(0);
+  await scrollDown();
+  await field.press("Escape");
+  await expect(page.locator(".item")).toHaveCount(22);
+  expect(await scrollY()).toBe(0);
+
+  // On a phone the header stays one row, also with the longest status.
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.route("**/api/events", (route) => route.abort());
+  await page.reload();
+  await expect(page.locator("#status")).toHaveText("Reconnecting");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  const top = async (selector: string) => {
+    const b = (await page.locator(selector).boundingBox())!;
+    return b.y + b.height / 2;
+  };
+  expect(Math.abs((await top("#menu-button")) - (await top(".brand")))).toBeLessThan(2);
+  await page.unroute("**/api/events");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.reload();
+  await expect(page.locator("#status")).toHaveText("Live");
 });
 
 /** Files for a paste or a drop, as [name, content]. */

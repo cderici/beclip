@@ -83,7 +83,7 @@ main { max-width: 46rem; margin: 0 auto; padding: 0 16px 96px; }
 
 header {
   position: sticky; top: 0; z-index: 10;
-  display: flex; align-items: center; gap: 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
   max-width: 46rem; margin: 0 auto; padding: 12px 16px;
   background: color-mix(in oklab, var(--bg) 82%, transparent);
   -webkit-backdrop-filter: blur(10px);
@@ -105,6 +105,18 @@ header {
 .status.down { color: var(--accent); border-color: color-mix(in oklab, var(--accent) 40%, transparent); }
 .status.down i { animation-duration: .9s; }
 @keyframes pulse { 50% { opacity: .35; } }
+/* On a phone, "Reconnecting" still fits in one row with the buttons. */
+@media (max-width: 26rem) {
+  header { gap: 12px 8px; }
+  .signed-in { gap: 2px; }
+  .status { padding: 6px 8px; letter-spacing: .04em; }
+}
+
+/* The search field: a second row, only while signed in. */
+.search { flex: 0 0 100%; }
+#signed-in[hidden] ~ .search { display: none; }
+.search input { padding: 9px 16px; font-size: .95rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; }
+.search input:focus { border-color: var(--glow); outline: none; }
 
 /* ---- Buttons and fields ----------------------------------------------- */
 
@@ -143,7 +155,7 @@ button.primary.done { background: color-mix(in oklab, var(--glow) 18%, var(--sur
 
 button.icon { width: 40px; padding: 0; color: var(--muted); background: transparent; border-color: transparent; }
 button.icon:hover { color: var(--text); background: var(--surface-2); border-color: var(--line); box-shadow: none; }
-button.icon[aria-pressed="true"] { color: var(--accent); }
+button.icon[aria-pressed="true"], #search-button[aria-expanded="true"], #search-button.on { color: var(--accent); }
 button.icon.danger:hover { color: var(--warn); }
 button.icon.labeled { width: auto; padding: 0 10px 0 8px; font-size: .82rem; }
 button svg { width: 20px; height: 20px; flex: none; }
@@ -208,11 +220,9 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 }
 .label::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, color-mix(in oklab, var(--accent) 45%, transparent), transparent); }
 
-.search { display: flex; align-items: center; gap: 4px; margin-top: 4px; padding-left: 12px; }
-.search svg { width: 18px; height: 18px; color: var(--faint); flex: none; }
-.search:focus-within, .add:focus-within { border-color: color-mix(in oklab, var(--glow) 55%, var(--line)); }
+.add:focus-within { border-color: color-mix(in oklab, var(--glow) 55%, var(--line)); }
 
-.add { margin-top: 10px; padding: 4px 6px 6px 0; }
+.add { margin-top: 4px; padding: 4px 6px 6px 0; }
 .add textarea { display: block; min-height: 48px; max-height: 40vh; field-sizing: content; }
 .add-row { display: flex; align-items: center; gap: 8px; padding-left: 14px; }
 .add button { flex: none; }

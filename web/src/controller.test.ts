@@ -49,12 +49,12 @@ const ids = (c: Controller) => c.state.items.map((it) => it.id).join(",");
 test("overlapping reloads: only the latest result applies", async () => {
   const f = new Fake();
   const c = new Controller(f);
-  const slow = c.setQuery("xyz");
-  const fast = c.setQuery("");
+  c.setQuery("xyz");
+  c.setQuery("");
   f.requests[1]!.resolve({ items: [item("A"), item("B")], next: null });
-  await fast;
+  await tick();
   f.requests[0]!.resolve({ items: [], next: null });
-  await slow;
+  await tick();
   assert.equal(ids(c), "B,A");
   assert.equal(c.state.searching, false);
 });
@@ -67,7 +67,7 @@ test("after a failed search the list goes on as the whole list", async () => {
   live.onOpen();
   f.requests[0]!.resolve({ items: [item("B")], next: "u.B" });
   await tick();
-  void c.setQuery("x");
+  c.setQuery("x");
   live.onEvent({ type: "item.created", item: item("C") });
   f.requests[1]!.reject(new Error("boom"));
   await tick();
@@ -88,12 +88,12 @@ test("after a failed return to the whole list the results stay results", async (
   live.onOpen();
   f.requests[0]!.resolve({ items: [item("B")], next: null });
   await tick();
-  void c.setQuery("x");
+  c.setQuery("x");
   live.onEvent({ type: "item.created", item: item("Z") });
   f.requests[1]!.resolve({ items: [item("B")], next: "u.B" });
   await tick();
   assert.equal(ids(c), "B");
-  void c.setQuery("");
+  c.setQuery("");
   live.onEvent({ type: "item.created", item: item("C") });
   f.requests[2]!.reject(new Error("boom"));
   await tick();
@@ -104,6 +104,26 @@ test("after a failed return to the whole list the results stay results", async (
   // The next reload, for example after a reconnect, asks for the whole list.
   void c.reload();
   assert.equal(f.requests[4]!.q, "");
+});
+
+test("setQuery asks once for each search, and again after it failed", async () => {
+  const f = new Fake();
+  const c = new Controller(f);
+  assert.equal(c.setQuery(""), false);
+  assert.equal(c.setQuery("x"), true);
+  assert.equal(c.setQuery("x"), false);
+  f.requests[0]!.resolve({ items: [item("A")], next: null });
+  await tick();
+  assert.equal(c.setQuery("x"), false);
+  assert.equal(c.setQuery(""), true);
+  f.requests[1]!.reject(new Error("boom"));
+  await tick();
+  assert.equal(c.setQuery(""), true);
+  f.requests[2]!.resolve({ items: [item("B"), item("A")], next: null });
+  await tick();
+  assert.equal(c.setQuery(""), false);
+  assert.equal(ids(c), "B,A");
+  assert.deepEqual(f.requests.map((r) => r.q), ["x", "", ""]);
 });
 
 test("a page loaded after a reset started is dropped", async () => {

@@ -23,6 +23,9 @@
     <span class="spacer"></span>
     <div id="signed-in" class="signed-in" hidden>
       <span id="status" class="status down"><i></i><span id="status-text">Connecting</span></span>
+      <button type="button" class="icon" id="search-button" aria-label="Search" title="Search" aria-expanded="false" aria-controls="search-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </button>
       <div class="menu-wrap">
         <button type="button" class="icon" id="menu-button" aria-label="Menu" aria-expanded="false" aria-controls="menu">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
@@ -33,6 +36,9 @@
           <button type="button" id="logout">Log out</button>
         </div>
       </div>
+    </div>
+    <div id="search-row" class="search" hidden>
+      <input id="search" type="search" placeholder="Search texts, file names and notes" autocomplete="off" aria-label="Search">
     </div>
   </header>
 
@@ -79,11 +85,6 @@
         <code id="device-link"></code>
         <button type="button" id="device-close">Close</button>
       </div>
-
-      <label class="panel search">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="search" type="search" placeholder="Search" autocomplete="off" aria-label="Search">
-      </label>
 
       <form id="add-form" class="panel add lit">
         <textarea id="add-text" rows="1" placeholder="Paste or drop anywhere, or type here" aria-label="New item"></textarea>
